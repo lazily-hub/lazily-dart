@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/2.0.0.
 
 ## Unreleased
 
+### Added
+
+- `TextCrdt.fromDocumentOrder` rebuilds a replica from `TextRun`s in document
+  order. Order and ids fix every left-origin, so none are passed.
+
+### Changed
+
+- `TextCrdt` stores runs of consecutive elements instead of one map entry per
+  character, and local edits update the document order in place. Memory and
+  the cost of an edit follow the number of edits, not of characters.
+  `deltaSince` lists ops by peer and counter rather than by arrival.
+
 ### Fixed
 
 - `TextCrdt` no longer overflows the call stack on long sequentially typed text.
