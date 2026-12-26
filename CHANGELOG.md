@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/2.0.0.html)
 (with the pre-1.0 convention that `0.minor` may break between minor bumps).
 
+## Unreleased
+
+### Fixed
+
+- `TextCrdt` no longer overflows the call stack on long sequentially typed text.
+  The visible-order walk is iterative, as in lazily-rs.
+
 ## 0.37.0 - 2026-11-27
 
 ### Added

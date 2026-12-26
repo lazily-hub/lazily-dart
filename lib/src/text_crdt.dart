@@ -152,20 +152,21 @@ class TextCrdt implements CrdtTree<Map<int, int>, List<TextOp>, String> {
       list.sort(OpId.desc);
     }
 
+    // Iterative pre-order DFS. Sequential typing chains each character to the
+    // previous one, so the origin tree is as deep as the document is long and a
+    // recursive walk overflows the call stack. Siblings are pushed in reverse so
+    // the first one is visited next.
     final out = <OpId>[];
-    void dfs((int, int)? originKey) {
-      final kids = byOrigin[originKey];
-      if (kids == null) return;
-      for (final id in kids) {
-        final elem = _elems[(id.counter, id.peer)]!;
-        if (includeDeleted || elem.deleted == null) {
-          out.add(id);
-        }
-        dfs((id.counter, id.peer));
+    final stack = <OpId>[...?byOrigin[null]?.reversed];
+    while (stack.isNotEmpty) {
+      final id = stack.removeLast();
+      final key = (id.counter, id.peer);
+      if (includeDeleted || _elems[key]!.deleted == null) {
+        out.add(id);
       }
+      final kids = byOrigin[key];
+      if (kids != null) stack.addAll(kids.reversed);
     }
-
-    dfs(null);
     if (includeDeleted) {
       _orderedAllCache = out;
     } else {
