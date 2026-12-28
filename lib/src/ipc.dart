@@ -1304,7 +1304,10 @@ class CrdtSync {
   static CrdtSync fromWire(Object? value) {
     final obj = _asObject(value, 'CrdtSync');
     return CrdtSync(
-      frontier: _objList(obj, 'frontier', StampFrontierEntry.fromWire),
+      // Omitted and empty both mean "unchanged since the last accepted frame".
+      frontier: obj.containsKey('frontier')
+          ? _objList(obj, 'frontier', StampFrontierEntry.fromWire)
+          : const [],
       ops: _objList(obj, 'ops', CrdtOp.fromWire),
     );
   }

@@ -24,6 +24,50 @@ void main() {
     }
   });
 
+  group('CrdtSync frames', () {
+    final fixture = _loadFixture(['distributed', 'crdt_sync_frames.json']);
+    for (final frame
+        in (fixture['frames'] as List).cast<Map<String, dynamic>>()) {
+      final label = frame['label'] as String;
+      test(label, () {
+        final wire = frame['wire'] as Map<String, dynamic>;
+        final body = wire['CrdtSync'] as Map<String, dynamic>;
+        final message = IpcMessage.decodeJson(jsonEncode(wire));
+        final sync = (message as IpcMessageCrdtSync).value;
+        // An omitted frontier and an empty one are the same statement
+        // (protocol.md § Frontier suppression); this encoder writes the latter.
+        expect(jsonDecode(utf8.decode(message.encodeJson())), {
+          'CrdtSync': {'frontier': <Object?>[], ...body},
+        });
+        expect(decodeMsgpack(encodeMsgpack(message)), message);
+
+        final meta = assertionsOf(frame['assertions'], label);
+        assertKeyIfPresent(
+            meta, 'frontier_len', (v) => expect(sync.frontier.length, v));
+        assertKeyIfPresent(
+            meta,
+            'frontier_omitted',
+            (v) => expect(
+                !body.containsKey('frontier') && sync.frontier.isEmpty, v));
+        assertKeyIfPresent(meta, 'op_count', (v) => expect(sync.ops.length, v));
+        assertKeyIfPresent(meta, 'has_keyed_op',
+            (v) => expect(sync.ops.any((op) => op.key != null), v));
+        assertKeyIfPresent(meta, 'has_keyless_op',
+            (v) => expect(sync.ops.any((op) => op.key == null), v));
+      });
+    }
+
+    test('a frontier that is present but not a list is still refused', () {
+      for (final bad in ['null', '7', '{}']) {
+        expect(
+          () =>
+              IpcMessage.decodeJson('{"CrdtSync":{"frontier":$bad,"ops":[]}}'),
+          throwsFormatException,
+        );
+      }
+    });
+  });
+
   group('Causal receipts', () {
     final fixture = _loadFixture(['receipts', 'causal_receipts.json']);
     test('replay assertions', () {

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/2.0.0.html)
 (with the pre-1.0 convention that `0.minor` may break between minor bumps).
 
+## Unreleased
+
+### Fixed
+
+- `CrdtSync` accepts a frame that omits `frontier`, which protocol.md allows
+  when the sender's frontier has not changed. Such a frame was refused.
+
 ## 0.38.0 - 2026-12-28
 
 ### Added
