@@ -1825,14 +1825,23 @@ class TeardownScope {
   /// Idempotent, and safe over members whose own dependencies were already
   /// disposed: teardown flows from the scope's owned set, not from
   /// reachability.
+  ///
+  /// An error of an effect cleanup does not stop the teardown. It is thrown when
+  /// all nodes are gone; of several errors, the first.
   void end() {
     if (_ended) return;
     _ended = true;
+    (Object, StackTrace)? first;
     // Reverse creation order: dependents before what they read.
     for (var i = _owned.length - 1; i >= 0; i--) {
-      ctx.disposeNode(_owned[i]);
+      try {
+        ctx.disposeNode(_owned[i]);
+      } catch (error, stack) {
+        first ??= (error, stack);
+      }
     }
     _owned.clear();
+    if (first != null) Error.throwWithStackTrace(first.$1, first.$2);
   }
 
   @override
