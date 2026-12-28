@@ -157,6 +157,9 @@ class _Packer {
     if (value == null) return _byte(0xc0);
     if (value is bool) return _byte(value ? 0xc3 : 0xc2);
     if (value is int) return _int(value);
+    if (value is BigInt && !value.isNegative && value.bitLength == 64) {
+      return _prefixed(0xcf, 8, value.toSigned(64).toInt());
+    }
     if (value is double) {
       // No `IpcMessage` field is floating point (§ IpcMessage: every field is
       // an integer, string, or byte sequence). Refusing here keeps a future
@@ -408,7 +411,10 @@ class _Unpacker {
       case 0xce:
         return _uint(4);
       case 0xcf:
-        return _uint(8);
+        // `getUint64` returns the bits as a signed `int`, so a value above
+        // 2^63 - 1 is negative. Only a blob checksum accepts the [BigInt].
+        final value = _uint(8);
+        return value < 0 ? BigInt.from(value).toUnsigned(64) : value;
       case 0xd0:
         return _sint(1);
       case 0xd1:

@@ -162,7 +162,8 @@ the type rather than on a message:
 - **The observation encoding is canonical, or it fails.** `canonicalBytes` is
   type-tagged and length-framed — `{a:1, b:2}` equals `{b:2, a:1}`, `[1,2]` does
   not equal `[2,1]`, and `['a','bc']` does not equal `['ab','c']` — and a value
-  with no defined encoding throws `ReplayEncodingError` rather than falling back
+  with no defined encoding, or one that contains itself, throws
+  `ReplayEncodingError` rather than falling back
   on `toString()`, which renders every instance of a class alike and would fold
   two different observations into one value.
 
@@ -447,9 +448,8 @@ within an isolate, synchronous code runs to completion and already serializes
 access, so `ThreadSafeContext` / `ThreadSafeReactiveMap` use a **reentrant
 run-to-completion guard** and the deterministic batch-coalescing kernel proven
 equivalent to `LazilyFormal.ThreadSafe`. Genuine cross-isolate parallelism is
-served by (a) `TransferableTypedData` for the **zero-copy shared-memory blob
-path** (`ShmBlobArena.transfer`, a zero-copy move — Dart's isolate-model
-counterpart of `mmap`/`SharedArrayBuffer`) and (b) the CRDT wire protocol for
+served by (a) `TransferableTypedData` for a zero-copy move of a blob between
+isolates (`ShmBlobArena.transfer`) and (b) the CRDT wire protocol for
 replicated state — reconciled with materialization confluence under real
 multi-isolate workloads (`test/shm_isolate_test.dart`).
 
@@ -488,6 +488,7 @@ identity.
 | Signaling (`SignalingRoom` / `ClientMessage` / `ServerMessage`) | `package:lazily/ipc.dart` |
 | State projection / mirror (`StateProjectionMirror`) | `package:lazily/ipc.dart` |
 | ShmBlobArena (blob arena + header validation + zero-copy cross-isolate transfer) | `package:lazily/ipc.dart` |
+| Shared-memory blob path between processes (`ShmBackend`, a named POSIX region, Linux; `ShmBlobBuffer`, the canonical `LZSH` arena) | `package:lazily/shm.dart` |
 | C-ABI FFI boundary (`LazilyFfi*`, `CrdtSync = 3`) | `package:lazily/ffi.dart` |
 | Permission boundary (`RemoteOp` / `PeerPermissions`) | `package:lazily/ipc.dart` |
 | Capability negotiation | `package:lazily/capability.dart` |

@@ -16,18 +16,17 @@
 ///   are an Arrow IPC stream a columnar consumer imports as an `Array` /
 ///   `RecordBatch` with no copy (bring your own Arrow reader around the resolved
 ///   `Uint8List`).
+/// - `ShmBackend` is a POSIX shared-memory region, the backend between
+///   processes. It is in `package:lazily/shm.dart`, because it needs `dart:ffi`
+///   and this library also compiles for a browser.
 ///
 /// Because the formal laws (spill-then-resolve identity, backend isolation, ABA
 /// generation safety, checksum integrity) are stated only over a backend's
 /// issued-blob table, they hold uniformly for every backend that maintains the
 /// [BlobBackend] contract.
 ///
-/// Dart runs on the isolate model — no shared address space across OS processes
-/// — so the shipped backends are in-process (`in_process` / `arrow`). A real
-/// POSIX `shm` region would require `dart:ffi` `shm_open` + `mmap`; a descriptor
-/// tagged [BlobBackendKind.shm] therefore has no in-isolate backend to resolve
-/// it here (the `shared_memory: partial` carve-out per `lazily-spec`). The
-/// backend-agnostic contract and the spill/resolve/route policy are complete.
+/// Without `ShmBackend` a [BlobBackendKind.shm] descriptor does not resolve. A
+/// platform that has no shared memory sends payloads inline.
 library;
 
 import 'dart:typed_data';

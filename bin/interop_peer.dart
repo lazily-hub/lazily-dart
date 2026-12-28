@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:lazily/ipc.dart';
+import 'package:lazily/src/wire_json.dart';
 import 'package:lazily/stdlib.dart' as lazily;
 
 const int _protocolVersion = 1;
@@ -176,13 +177,13 @@ class _InteropPeer {
       ),
     );
     // Exercise the production streaming encoder before returning the frame.
-    final frame = jsonDecode(utf8.decode(message.encodeJsonStreaming()));
+    final frame = decodeWireJson(utf8.decode(message.encodeJsonStreaming()));
     return {'ok': true, 'frame': frame};
   }
 
   Map<String, Object?> _deliver(Map<String, Object?> request) {
     final (runtime, _) = _ready();
-    final message = IpcMessage.decodeJson(jsonEncode(request['frame']));
+    final message = IpcMessage.decodeJson(encodeWireJson(request['frame']));
     final sync = message.crdtSync;
     if (sync == null) {
       throw const FormatException('deliver requires CrdtSync');
@@ -533,12 +534,12 @@ Future<void> main(List<String> arguments) async {
     Map<String, Object?>? request;
     Map<String, Object?> response;
     try {
-      request = (jsonDecode(line) as Map).cast<String, Object?>();
+      request = (decodeWireJson(line) as Map).cast<String, Object?>();
       response = peer.handle(request);
     } on Object catch (error) {
       response = {'ok': false, 'error': error.toString()};
     }
-    stdout.writeln(jsonEncode(response));
+    stdout.writeln(encodeWireJson(response));
     await stdout.flush();
     if (request?['cmd'] == 'bye') break;
   }

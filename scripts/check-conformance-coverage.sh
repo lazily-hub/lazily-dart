@@ -117,7 +117,6 @@ KNOWN_UNCOVERED=(
   "protobuf/graph_boundary_traces.json"
   "agent-doc/delta_agent_doc_state.json"
   "agent-doc/snapshot_agent_doc_state.json"
-  "arena_blob.json"
   "reliable-sync/coalesce_bounds_outbox.json"
   "reliable-sync/liveness_lease_eviction.json"
 )

@@ -42,9 +42,10 @@ void main() {
         _contentHashRefusesToPackRatherThanRound,
     'the arena checksum stays in the exact range':
         _arenaChecksumStaysInTheExactRange,
+    'refuses a full-width blob checksum': _refusesAFullWidthBlobChecksum,
   };
 
-  const expected = 8;
+  const expected = 9;
   if (checks.length != expected) {
     throw StateError('ipc browser check: ${checks.length} checks registered, '
         'expected $expected — update the floor deliberately, not by accident');
@@ -190,4 +191,26 @@ void _arenaChecksumStaysInTheExactRange() {
   _expect(validateBlobRef(ref), 'a freshly written blob ref failed validation');
   _expect(
       arena.read(ref) != null, 'the arena could not read back its own blob');
+}
+
+/// Half of all FNV-1a-64 checksums are above 2^63 - 1, and nearly all are above
+/// 2^53 - 1. A shared-memory descriptor is of no use here, so it is refused
+/// rather than rounded.
+void _refusesAFullWidthBlobChecksum() {
+  String frame(String checksum) =>
+      '{"Delta":{"base_epoch":1,"epoch":2,"ops":[{"CellSet":{"node":1,'
+      '"payload":{"SharedBlob":{"offset":0,"len":31,"generation":1,"epoch":9,'
+      '"checksum":$checksum}}}}]}}';
+  for (final wide in ['13098019626228322701', '9007199254740993']) {
+    var refused = false;
+    try {
+      IpcMessage.decodeJson(frame(wide));
+    } on FormatException {
+      refused = true;
+    }
+    _expect(refused, 'the checksum $wide was not refused');
+  }
+  final small = frame('987654321');
+  _expect(utf8.decode(IpcMessage.decodeJson(small).encodeJson()) == small,
+      'a small checksum did not round-trip');
 }

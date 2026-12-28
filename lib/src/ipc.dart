@@ -21,6 +21,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'int_width.dart';
+import 'wire_json.dart';
 
 /// Wire-stable node and peer identifiers (protocol.md § Shared Types).
 ///
@@ -153,7 +154,8 @@ enum BlobBackendKind {
 /// backend resolves the descriptor; it defaults to [BlobBackendKind.shm] and is
 /// omitted from the wire in that case for backward compatibility.
 class ShmBlobRef {
-  /// Constructs a [ShmBlobRef], rejecting negative fields.
+  /// Constructs a [ShmBlobRef], rejecting negative fields. A negative
+  /// [checksum] is the upper half of the `u64` range.
   ShmBlobRef({
     required int offset,
     required int len,
@@ -165,12 +167,18 @@ class ShmBlobRef {
         len = _nonNeg(len, 'len'),
         generation = _nonNeg(generation, 'generation'),
         epoch = _nonNeg(epoch, 'epoch'),
-        checksum = _nonNeg(checksum, 'checksum');
+        // On a JavaScript target `int` cannot hold the pattern.
+        checksum = intsAreDoubles ? _nonNeg(checksum, 'checksum') : checksum;
 
   final int offset;
   final int len;
   final int generation;
   final int epoch;
+
+  /// The 64 bits of the payload's checksum.
+  ///
+  /// The field is a `u64` on the wire. A value above 2^63 - 1 is negative here,
+  /// as in every signed 64-bit integer; `toUnsigned` of a [BigInt] shows it.
   final int checksum;
 
   /// The pluggable backend that resolves this descriptor (default
@@ -194,12 +202,14 @@ class ShmBlobRef {
         backend: backend,
       );
 
+  /// The wire fields. A [checksum] above 2^63 - 1 is a [BigInt].
   Map<String, Object> toWire() => {
         'offset': offset,
         'len': len,
         'generation': generation,
         'epoch': epoch,
-        'checksum': checksum,
+        'checksum':
+            checksum < 0 ? BigInt.from(checksum).toUnsigned(64) : checksum,
         // Omit the default `shm` so legacy (backend-absent) descriptors encode
         // byte-identically — the transport is a strict superset.
         if (backend != BlobBackendKind.shm) 'backend': backend.wire,
@@ -213,7 +223,11 @@ class ShmBlobRef {
       len: _reqInt(obj, 'len'),
       generation: _reqInt(obj, 'generation'),
       epoch: _reqInt(obj, 'epoch'),
-      checksum: _reqInt(obj, 'checksum'),
+      checksum: switch (obj['checksum']) {
+        final BigInt wide when !wide.isNegative && wide.bitLength == 64 =>
+          wide.toSigned(64).toInt(),
+        _ => _reqInt(obj, 'checksum'),
+      },
       backend: backendWire == null
           ? BlobBackendKind.shm
           : BlobBackendKind.fromWire(backendWire),
@@ -539,7 +553,7 @@ class Snapshot {
       ..write(',"nodes":[');
     for (var i = 0; i < nodes.length; i++) {
       if (i > 0) sink.write(',');
-      sink.write(jsonEncode(nodes[i].toWire()));
+      sink.write(encodeWireJson(nodes[i].toWire()));
     }
     sink.write('],"edges":[');
     for (var i = 0; i < edges.length; i++) {
@@ -1039,7 +1053,7 @@ class Delta {
       ..write(',"ops":[');
     for (var i = 0; i < ops.length; i++) {
       if (i > 0) sink.write(',');
-      sink.write(jsonEncode(ops[i].toWire()));
+      sink.write(encodeWireJson(ops[i].toWire()));
     }
     sink.write(']}');
   }
@@ -1190,7 +1204,7 @@ class CrdtOp {
       ..write(',"stamp":')
       ..write(jsonEncode(stamp.toWire()))
       ..write(',"state":')
-      ..write(jsonEncode(state.toWire()))
+      ..write(encodeWireJson(state.toWire()))
       ..write('}');
   }
 
@@ -1451,7 +1465,7 @@ sealed class IpcMessage {
 
   /// UTF-8 JSON bytes of [toWire].
   Uint8List encodeJson() =>
-      Uint8List.fromList(utf8.encode(jsonEncode(toWire())));
+      Uint8List.fromList(utf8.encode(encodeWireJson(toWire())));
 
   /// Streaming equivalent of [encodeJson] (`#lzdartstreamingjson`): builds the
   /// JSON via [writeJson] into a [StringBuffer] instead of `jsonEncode(toWire())`,
@@ -1502,7 +1516,7 @@ sealed class IpcMessage {
             ? data
             : throw ArgumentError(
                 'decodeJson expects Uint8List or String, got ${data.runtimeType}');
-    return fromWire(jsonDecode(text));
+    return fromWire(decodeWireJson(text));
   }
 }
 

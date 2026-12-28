@@ -13,10 +13,9 @@
 /// lazily-spec externally-tagged wire form.
 library;
 
-import 'dart:convert';
-
 import 'causal_receipts.dart';
 import 'ipc.dart' show IpcValue;
+import 'wire_json.dart';
 
 /// How duplicate submits are deduplicated.
 enum DedupePolicy {
@@ -433,9 +432,10 @@ sealed class CommandMessage {
   Map<String, dynamic> toWire();
 
   /// Encode to a JSON byte string (parity with sibling bindings).
-  String encodeJson() => jsonEncode(toWire());
+  String encodeJson() => encodeWireJson(toWire());
 
-  static CommandMessage decodeJson(String data) => fromWire(jsonDecode(data));
+  static CommandMessage decodeJson(String data) =>
+      fromWire(decodeWireJson(data));
 
   static CommandMessage fromWire(Object? v) {
     final m = v as Map<String, dynamic>;

@@ -5,6 +5,9 @@
 /// length, checksum}`. Readers validate the header before accepting a
 /// descriptor.
 ///
+/// This arena is for one process. Between processes, use `ShmBackend` in
+/// `package:lazily/shm.dart`.
+///
 /// **Cross-isolate shared-memory path.** Dart's concurrency model gives each
 /// isolate a private heap — there is no `mmap`/`SharedArrayBuffer`-style shared
 /// address space. Its faithful counterpart is [TransferableTypedData]
@@ -149,7 +152,6 @@ bool validateBlobRef(ShmBlobRef ref, {int? maxLen}) {
   if (ref.len < 0) return false;
   if (ref.generation < 0) return false;
   if (ref.epoch < 0) return false;
-  if (ref.checksum < 0) return false;
   if (maxLen != null && ref.len > maxLen) return false;
   return true;
 }
@@ -166,9 +168,8 @@ int _fnv1a(Uint8List bytes) {
   // bits, which the VM could hold and a browser could not).
   //
   // Narrowing the fold is free here in a way it would not be for a content
-  // hash: this is a Dart-internal arena checksum (the isolate model has no
-  // cross-process shared memory — the `shared_memory: partial` carve-out per
-  // lazily-spec), so it need not be byte-compatible with the rs/py/zig
-  // FNV-1a-64; only self-consistent between write and read.
+  // hash: this arena never leaves the process, so its checksum need not be the
+  // FNV-1a-64 of the other bindings (`shmChecksum` is); it has to agree only
+  // between write and read.
   return u64FoldToExactRange(digest.hi, digest.lo);
 }

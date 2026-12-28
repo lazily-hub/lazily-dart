@@ -8,8 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/2.0.0.
 
 ## Unreleased
 
+### Added
+
+- `package:lazily/shm.dart`, the shared-memory blob path between processes.
+  `ShmBackend` is a named POSIX region (Linux) that one process writes and
+  others read in place, with the layout of lazily-rs, lazily-go and lazily-zig.
+  `ShmBlobBuffer` is the canonical arena of `conformance/arena_blob.json`.
+
 ### Fixed
 
+- A `ShmBlobRef` whose checksum is above 2^63 - 1, which is half of all
+  descriptors from other bindings, was refused by both codecs. `checksum` holds
+  the 64 bits now, so it is negative for such a value; `toWire` has a `BigInt`
+  there. On JavaScript the descriptor is still refused.
 - The replay encoder (`canonicalBytes`, `ReplayLog`, `ReplayHarness`) refused
   every value nested deeper than 64 levels. It takes any depth up to a million
   now, without recursion, and the bytes of all other values are unchanged. A
