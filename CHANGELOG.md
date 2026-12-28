@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/2.0.0.
 
 ### Fixed
 
+- The replay encoder (`canonicalBytes`, `ReplayLog`, `ReplayHarness`) refused
+  every value nested deeper than 64 levels. It takes any depth up to a million
+  now, without recursion, and the bytes of all other values are unchanged. A
+  value that contains itself is still a `ReplayEncodingError`.
 - A computed or slot whose first read went through the context (`ctx.get(c)`)
   or an `untracked` window kept that first value for ever: its own reads were
   not tracked either. Only the edge of the outer reader is left out now.

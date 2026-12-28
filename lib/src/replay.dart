@@ -107,6 +107,7 @@
 /// otherwise catches.
 library;
 
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -118,10 +119,10 @@ const int _wireSchemaVersion = 1;
 
 /// Depth beyond which [canonicalBytes] refuses to descend.
 ///
-/// JSON cannot cycle but a Dart object graph can — a list that contains itself
-/// encodes forever. A bounded refusal is a [ReplayEncodingError], which is the
-/// same answer this encoding gives every other value it cannot represent.
-const int _encodingDepthLimit = 64;
+/// A value that contains itself is refused where it does so. This bound is for
+/// one that never ends without repeating an object, such as a [ReplayEncodable]
+/// whose form is always a new one.
+const int _encodingDepthLimit = 1000000;
 
 const int _colon = 0x3a;
 
@@ -298,8 +299,12 @@ abstract interface class ReplayEncodable {
 /// `Uint8List` is checked before `Iterable` on purpose: it *is* a `List<int>`,
 /// and a byte string is not the sequence of its byte values.
 ///
-/// Anything else throws [ReplayEncodingError] naming the path that reached it.
-Uint8List canonicalBytes(Object? value) => _encode(value, r'$', 0);
+/// Anything else throws [ReplayEncodingError] naming the path that reached it,
+/// and so does a value that contains itself: its encoding would have no end.
+///
+/// The value may nest a million levels deep. The walk keeps its own stack, so
+/// the depth it reaches does not depend on the caller.
+Uint8List canonicalBytes(Object? value) => _Encoder().encode(value);
 
 /// The base64 of [canonicalBytes] of [value].
 ///
@@ -308,28 +313,79 @@ Uint8List canonicalBytes(Object? value) => _encode(value, r'$', 0);
 /// the same value, which identity has unconditionally.
 String canonicalDigest(Object? value) => base64.encode(canonicalBytes(value));
 
-Uint8List _frame(int tag, List<int> body) {
-  final length = ascii.encode(body.length.toString());
-  final out = Uint8List(1 + length.length + 1 + body.length);
-  out[0] = tag;
-  out.setRange(1, 1 + length.length, length);
-  out[1 + length.length] = _colon;
-  out.setRange(2 + length.length, out.length, body);
-  return out;
-}
+/// Bodies up to this size are joined at once; see [_Frame].
+const int _joinedSize = 1024;
 
-Uint8List _concat(List<Uint8List> parts) {
-  var total = 0;
-  for (final part in parts) {
-    total += part.length;
+/// One encoded frame: [bytes], then the frames in [members].
+///
+/// A frame starts with the length of its body. Copying every body into the
+/// frame around it would be quadratic in the depth, so a large body stays a list
+/// of frames until all of them are written once at the end. A small one is
+/// joined, which is faster than keeping its frames apart.
+final class _Frame {
+  _Frame._(this.bytes, this.members, this.length);
+
+  factory _Frame.leaf(int tag, List<int> body) {
+    final bytes = _header(tag, body.length, body.length);
+    bytes.setRange(bytes.length - body.length, bytes.length, body);
+    return _Frame._(bytes, const <_Frame>[], bytes.length);
   }
-  final out = Uint8List(total);
-  var offset = 0;
-  for (final part in parts) {
-    out.setRange(offset, offset + part.length, part);
-    offset += part.length;
+
+  factory _Frame.of(int tag, List<_Frame> members) {
+    var size = 0;
+    for (final member in members) {
+      size += member.length;
+    }
+    if (size > _joinedSize) {
+      final header = _header(tag, size, 0);
+      return _Frame._(header, members, header.length + size);
+    }
+    final bytes = _header(tag, size, size);
+    var offset = bytes.length - size;
+    for (final member in members) {
+      bytes.setRange(offset, offset += member.length, member.bytes);
+    }
+    return _Frame._(bytes, const <_Frame>[], bytes.length);
   }
-  return out;
+
+  final Uint8List bytes;
+  final List<_Frame> members;
+
+  /// The length of the whole frame.
+  final int length;
+
+  /// `<tag><decimal body length>:`, with [room] more bytes behind it.
+  static Uint8List _header(int tag, int size, int room) {
+    var digits = 1;
+    for (var rest = size ~/ 10; rest > 0; rest ~/= 10) {
+      digits++;
+    }
+    final bytes = Uint8List(digits + 2 + room);
+    bytes[0] = tag;
+    for (var at = digits, rest = size; at > 0; at--, rest ~/= 10) {
+      bytes[at] = 0x30 + rest % 10;
+    }
+    bytes[digits + 1] = _colon;
+    return bytes;
+  }
+
+  Uint8List join() {
+    final out = Uint8List(length);
+    var offset = 0;
+    final open = <Iterator<_Frame>>[
+      [this].iterator,
+    ];
+    while (open.isNotEmpty) {
+      if (!open.last.moveNext()) {
+        open.removeLast();
+        continue;
+      }
+      final frame = open.last.current;
+      out.setRange(offset, offset += frame.bytes.length, frame.bytes);
+      if (frame.members.isNotEmpty) open.add(frame.members.iterator);
+    }
+    return out;
+  }
 }
 
 /// Unsigned lexicographic byte order — the order Python's `bytes` and Rust's
@@ -342,84 +398,279 @@ int _compareBytes(Uint8List left, Uint8List right) {
   return left.length - right.length;
 }
 
+/// Orders two frames as [_compareBytes] would order their whole bytes.
+///
+/// No header is a prefix of another one, so different headers decide. Equal
+/// headers name equally long bodies, so both are joined or both have members,
+/// and the first member that differs decides.
+int _compareFrames(_Frame left, _Frame right) {
+  final open = <(Iterator<_Frame>, Iterator<_Frame>)>[];
+  while (true) {
+    if (!identical(left, right)) {
+      final order = _compareBytes(left.bytes, right.bytes);
+      if (order != 0) return order;
+      if (left.members.isNotEmpty) {
+        open.add((left.members.iterator, right.members.iterator));
+      }
+    }
+    while (true) {
+      if (open.isEmpty) return 0;
+      final (lefts, rights) = open.last;
+      if (lefts.moveNext() && rights.moveNext()) {
+        left = lefts.current;
+        right = rights.current;
+        break;
+      }
+      open.removeLast();
+    }
+  }
+}
+
 Uint8List _float64Bytes(double value) {
   final data = ByteData(8)..setFloat64(0, value);
   return data.buffer.asUint8List();
 }
 
-Uint8List _encode(Object? value, String path, int depth) {
-  if (depth > _encodingDepthLimit) {
-    throw ReplayEncodingError(
-      '$path: canonical encoding stopped at depth $_encodingDepthLimit. A '
-      'self-referential value has no canonical bytes; observe a finite value.',
-    );
-  }
-  if (value == null) return _frame(0x6e, const <int>[]); // n
-  if (value is bool) {
-    return _frame(0x62, <int>[value ? 0x31 : 0x30]); // b
-  }
-  if (value is int) return _frame(0x69, ascii.encode(value.toString())); // i
-  if (value is BigInt) {
-    // The same tag and the same decimal body as `int`: `BigInt.from(1)` and `1`
-    // are the same integer, and which of the two a host happens to hold is not
-    // a property of the graph.
-    return _frame(0x69, ascii.encode(value.toString()));
-  }
-  if (value is double) return _frame(0x66, _float64Bytes(value)); // f
-  if (value is String) return _frame(0x73, utf8.encode(value)); // s
-  if (value is Uint8List) return _frame(0x79, value); // y
-  if (value is ReplayEncodable) {
-    return _frame(
-      0x76, // v
-      _encode(
-        value.replayCanonicalForm,
-        '$path.replayCanonicalForm',
-        depth + 1,
-      ),
-    );
-  }
-  if (value is Enum) {
-    return _frame(
-      0x65, // e
-      _concat([
-        _frame(0x73, utf8.encode(value.runtimeType.toString())),
-        _frame(0x73, utf8.encode(value.name)),
-      ]),
-    );
-  }
-  if (value is Map) {
-    final entries = <Uint8List>[];
-    for (final entry in value.entries) {
-      entries.add(_concat([
-        _encode(entry.key, '$path[key]', depth + 1),
-        _encode(entry.value, '$path[${entry.key}]', depth + 1),
-      ]));
+/// A container whose members are being encoded.
+sealed class _Open {
+  _Open(this.source);
+
+  /// The container itself.
+  final Object source;
+
+  /// The frames of the members so far.
+  final List<_Frame> members = <_Frame>[];
+
+  /// Moves to the next member, which is then [current].
+  bool moveNext();
+
+  Object? get current;
+
+  /// The frame of the whole container, once every member is encoded.
+  _Frame close();
+
+  /// The step from [source] to [current] in an error path.
+  String get step;
+}
+
+final class _OpenEncodable extends _Open {
+  _OpenEncodable(ReplayEncodable super.source)
+      : current = source.replayCanonicalForm;
+
+  bool _started = false;
+
+  @override
+  final Object? current;
+
+  @override
+  bool moveNext() => !_started && (_started = true);
+
+  @override
+  _Frame close() => _Frame.of(0x76, members); // v
+
+  @override
+  String get step => '.replayCanonicalForm';
+}
+
+final class _OpenMap extends _Open {
+  _OpenMap(Map<Object?, Object?> super.source)
+      : _entries = source.entries.iterator;
+
+  final Iterator<MapEntry<Object?, Object?>> _entries;
+  bool _inKey = false;
+
+  @override
+  bool moveNext() {
+    if (_inKey) {
+      _inKey = false;
+      return true;
     }
-    entries.sort(_compareBytes);
-    return _frame(0x6d, _concat(entries)); // m
+    return _inKey = _entries.moveNext();
   }
-  if (value is Set) {
-    final members = <Uint8List>[
-      for (final item in value) _encode(item, '$path{}', depth + 1),
-    ]..sort(_compareBytes);
-    return _frame(0x74, _concat(members)); // t
+
+  @override
+  Object? get current => _inKey ? _entries.current.key : _entries.current.value;
+
+  @override
+  _Frame close() {
+    final entries = <(_Frame, _Frame)>[
+      for (var i = 0; i < members.length; i += 2) (members[i], members[i + 1]),
+    ]..sort((left, right) {
+        final byKey = _compareFrames(left.$1, right.$1);
+        return byKey != 0 ? byKey : _compareFrames(left.$2, right.$2);
+      });
+    return _Frame.of(0x6d, <_Frame>[
+      for (final (key, value) in entries) ...[key, value],
+    ]); // m
   }
-  if (value is Iterable) {
-    final members = <Uint8List>[];
-    var index = 0;
-    for (final item in value) {
-      members.add(_encode(item, '$path[$index]', depth + 1));
-      index++;
+
+  @override
+  String get step => _inKey ? '[key]' : '[${_describe(_entries.current.key)}]';
+}
+
+final class _OpenSet extends _Open {
+  _OpenSet(Set<Object?> super.source) : _items = source.iterator;
+
+  final Iterator<Object?> _items;
+
+  @override
+  bool moveNext() => _items.moveNext();
+
+  @override
+  Object? get current => _items.current;
+
+  @override
+  _Frame close() => _Frame.of(0x74, members..sort(_compareFrames)); // t
+
+  @override
+  String get step => '{}';
+}
+
+final class _OpenSequence extends _Open {
+  _OpenSequence(Iterable<Object?> super.source) : _items = source.iterator;
+
+  final Iterator<Object?> _items;
+  int _index = -1;
+
+  @override
+  bool moveNext() {
+    _index++;
+    return _items.moveNext();
+  }
+
+  @override
+  Object? get current => _items.current;
+
+  @override
+  _Frame close() => _Frame.of(0x6c, members); // l
+
+  @override
+  String get step => '[$_index]';
+}
+
+final class _Encoder {
+  /// The containers around the value being encoded, outermost first.
+  final List<_Open> _open = <_Open>[];
+  final Set<Object> _sources = HashSet<Object>.identity();
+
+  Uint8List encode(Object? value) {
+    var done = _leafOrOpen(value);
+    while (_open.isNotEmpty) {
+      final top = _open.last;
+      if (done != null) top.members.add(done);
+      if (top.moveNext()) {
+        done = _leafOrOpen(top.current);
+      } else {
+        _open.removeLast();
+        _sources.remove(top.source);
+        done = top.close();
+      }
     }
-    return _frame(0x6c, _concat(members)); // l
+    return done!.join();
   }
-  throw ReplayEncodingError(
-    '$path: ${value.runtimeType} has no canonical encoding. Observe a plain '
-    'value, an Enum, a Uint8List, or a Map/Set/Iterable of them, or implement '
-    'ReplayEncodable. Falling back on toString() would render every instance of '
-    "this class as \"Instance of '${value.runtimeType}'\" and fold genuinely "
-    'different observations into one value.',
-  );
+
+  /// The frame of [value], or null once its container is open.
+  _Frame? _leafOrOpen(Object? value) {
+    if (_open.length > _encodingDepthLimit) {
+      throw ReplayEncodingError(
+        '$_path: canonical encoding stopped at depth $_encodingDepthLimit. '
+        'Observe a finite value.',
+      );
+    }
+    if (value == null) return _Frame.leaf(0x6e, Uint8List(0)); // n
+    if (value is bool) {
+      return _Frame.leaf(0x62, ascii.encode(value ? '1' : '0')); // b
+    }
+    if (value is int || value is BigInt) {
+      // One tag and one decimal body: `BigInt.from(1)` and `1` are the same
+      // integer, and which of the two a host happens to hold is not a property
+      // of the graph.
+      return _Frame.leaf(0x69, ascii.encode(value.toString())); // i
+    }
+    if (value is double) return _Frame.leaf(0x66, _float64Bytes(value)); // f
+    if (value is String) return _Frame.leaf(0x73, utf8.encode(value)); // s
+    if (value is Uint8List) {
+      return _Frame.leaf(0x79, value); // y
+    }
+    if (value is Enum && value is! ReplayEncodable) {
+      return _Frame.of(0x65, <_Frame>[
+        _Frame.leaf(0x73, utf8.encode(value.runtimeType.toString())),
+        _Frame.leaf(0x73, utf8.encode(value.name)),
+      ]); // e
+    }
+    if (value is! ReplayEncodable && value is! Map && value is! Iterable) {
+      throw ReplayEncodingError(
+        '$_path: ${value.runtimeType} has no canonical encoding. Observe a '
+        'plain value, an Enum, a Uint8List, or a Map/Set/Iterable of them, or '
+        'implement ReplayEncodable. Falling back on toString() would render '
+        "every instance of this class as \"Instance of '${value.runtimeType}'\" "
+        'and fold genuinely different observations into one value.',
+      );
+    }
+    if (!_sources.add(value)) {
+      throw ReplayEncodingError(
+        '$_path: this ${value.runtimeType} contains itself. A self-referential '
+        'value has no canonical bytes; observe a finite value.',
+      );
+    }
+    _open.add(switch (value) {
+      ReplayEncodable() => _OpenEncodable(value),
+      Map() => _OpenMap(value),
+      Set() => _OpenSet(value),
+      _ => _OpenSequence(value as Iterable<Object?>),
+    });
+    return null;
+  }
+
+  /// Where the value being encoded is, with the middle of a long path left out.
+  String get _path {
+    const shown = 32;
+    final steps = _open.length;
+    return <String>[
+      r'$',
+      if (steps <= 2 * shown + 1)
+        for (final open in _open) open.step
+      else ...[
+        for (final open in _open.take(shown)) open.step,
+        '…(${steps - 2 * shown} levels)…',
+        for (final open in _open.skip(steps - shown)) open.step,
+      ],
+    ].join();
+  }
+}
+
+/// How deep a value may nest before [_describe] stops printing it.
+const int _describeDepthLimit = 100;
+
+/// `'$value'`, except for a deeply nested value: `toString` of a collection
+/// takes one call per level.
+String _describe(Object? value) {
+  final open = <Iterator<Object?>>[
+    [value].iterator,
+  ];
+  while (open.isNotEmpty) {
+    if (!open.last.moveNext()) {
+      open.removeLast();
+      continue;
+    }
+    if (open.length > _describeDepthLimit) {
+      return '<${value.runtimeType} nested deeper than $_describeDepthLimit '
+          'levels>';
+    }
+    final inner = switch (open.last.current) {
+      final ReplayEvent event => [event.payload],
+      final Map<Object?, Object?> map =>
+        map.entries.expand((entry) => [entry.key, entry.value]),
+      Uint8List() => null,
+      final List<Object?> list => list,
+      final Set<Object?> set => set,
+      // `toString` of any other iterable looks at 100 elements at most.
+      final Iterable<Object?> iterable => iterable.take(100),
+      _ => null,
+    };
+    if (inner != null) open.add(inner.iterator);
+  }
+  return '$value';
 }
 
 // ---------------------------------------------------------------------------
@@ -456,7 +707,8 @@ final class ReplayEvent implements ReplayEncodable {
       };
 
   @override
-  String toString() => 'ReplayEvent(seq: $seq, name: $name, payload: $payload)';
+  String toString() => 'ReplayEvent(seq: $seq, name: $name, '
+      'payload: ${_describe(payload)})';
 }
 
 /// An ordered event log with a digest over its canonical bytes.
@@ -900,7 +1152,7 @@ const int _previewLimit = 120;
 String _preview(Object? value) {
   final String text;
   try {
-    text = '$value';
+    text = _describe(value);
   } on Object {
     return '<unprintable>';
   }
