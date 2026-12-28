@@ -918,14 +918,23 @@ abstract class _ReactiveNode implements GraphNode {
   /// the closure) exactly as `lazily-rs`'s `Compute` does. There is **no** ambient
   /// current-node stack: a tracked read is exclusively [Compute.get], which wires
   /// the edge against the node this view carries as a value.
+  ///
+  /// An untracked window belongs to the computation that opened it. This node's
+  /// own reads are tracked even when its value is asked for inside such a
+  /// window, or it would never be invalidated again.
   Compute _beginCompute() {
-    return Compute._(_ctx, this, _ctx._computeEpoch++);
+    final cx =
+        Compute._(_ctx, this, _ctx._computeEpoch++, _ctx._untrackedDepth);
+    _ctx._untrackedDepth = 0;
+    return cx;
   }
 
   /// Leave a recompute: retire the [Compute] view so a later (escaped) tracked
-  /// read through it throws [StaleComputeError].
+  /// read through it throws [StaleComputeError], and restore the untracked
+  /// window it was started in.
   void _endCompute(Compute cx) {
     cx._valid = false;
+    _ctx._untrackedDepth = cx._outerUntrackedDepth;
   }
 
   /// Detach this node from all of its current upstream dependencies. Called
@@ -1951,7 +1960,7 @@ abstract interface class ComputeOps {
 ///   node's upstream edges are detached first, so a conditional read drops the
 ///   branch not taken — unchanged from the ambient design.
 class Compute implements ComputeOps {
-  Compute._(this._ctx, this._node, this._epoch);
+  Compute._(this._ctx, this._node, this._epoch, this._outerUntrackedDepth);
 
   final Context _ctx;
   final _ReactiveNode _node;
@@ -1959,6 +1968,9 @@ class Compute implements ComputeOps {
   /// The stamp this view was minted with (its recompute's ordinal). Retained
   /// for debugging / error context; validity itself is [_valid].
   final int _epoch;
+
+  /// The [Context._untrackedDepth] to restore when the recompute finishes.
+  final int _outerUntrackedDepth;
 
   /// Cleared by [_ReactiveNode._endCompute] when the recompute finishes.
   bool _valid = true;

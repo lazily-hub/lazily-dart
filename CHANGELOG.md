@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/2.0.0.
 
 ### Fixed
 
+- A computed or slot whose first read went through the context (`ctx.get(c)`)
+  or an `untracked` window kept that first value for ever: its own reads were
+  not tracked either. Only the edge of the outer reader is left out now.
 - `CrdtSync` accepts a frame that omits `frontier`, which protocol.md allows
   when the sender's frontier has not changed. Such a frame was refused.
 - A chart whose `parent` links form a cycle is refused when it is parsed. If

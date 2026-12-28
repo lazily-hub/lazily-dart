@@ -14,6 +14,8 @@
 //    `StaleComputeError` (the runtime stand-in for `lazily-rs`'s lifetime +
 //    `!Send`, which Dart's type system cannot express).
 
+import 'dart:math';
+
 import 'package:lazily/src/core.dart';
 import 'package:test/test.dart';
 
@@ -173,5 +175,128 @@ void main() {
     expect(ctx.dependentCount(a), 0,
         reason: 'a was dropped when its branch was not taken');
     expect(ctx.dependentCount(b), 1, reason: 'b is now a dependency');
+  });
+
+  group('a node first computed inside an untracked window keeps its edges', () {
+    late Context ctx;
+    late Source<int> a;
+    setUp(() {
+      ctx = Context();
+      a = ctx.source(1);
+    });
+
+    test('a computed read through the context', () {
+      final next = ctx.computed((c) => c.get(a) + 1);
+      expect(ctx.get(next), 2);
+      ctx.set(a, 5);
+      expect(ctx.get(next), 6);
+      expect(next.value, 6);
+    });
+
+    test('a slot, and a computed below it', () {
+      final next = ctx.computed((c) => c.get(a) + 1);
+      final twice = ctx.slot((c) => c.get(next) * 2);
+      expect(ctx.get(twice), 4);
+      ctx.set(a, 5);
+      expect(ctx.get(twice), 12);
+    });
+
+    test('a computed read in another computed, which still has no edge', () {
+      final next = ctx.computed((c) => c.get(a) + 1);
+      final b = ctx.source(10);
+      final outer = ctx.computed(
+        (c) => c.untracked(() => c.get(next) + c.get(b)) + c.get(b),
+      );
+      expect(outer.value, 22);
+      ctx.set(a, 5);
+      expect(outer.value, 22, reason: 'the read of next was untracked');
+      expect(next.value, 6);
+      ctx.set(b, 20);
+      expect(outer.value, 46);
+    });
+
+    test('an effect created there', () {
+      final seen = <int>[];
+      ctx.runUntracked(
+        () => ctx.effect((c) {
+          seen.add(c.get(a));
+          return null;
+        }),
+      );
+      ctx.set(a, 5);
+      expect(seen, [1, 5]);
+    });
+
+    test('the window is restored when the computation throws', () {
+      final bad = ctx.computed<int>((c) => throw StateError('no'));
+      final b = ctx.source(10);
+      final outer = ctx.computed((c) => c.untracked(() {
+            try {
+              c.get(bad);
+            } on StateError {
+              // Expected.
+            }
+            return c.get(b);
+          }));
+      expect(outer.value, 10);
+      expect(ctx.dependentCount(b), 0);
+    });
+  });
+
+  test('values equal a plain recomputation on random graphs', () {
+    for (var seed = 0; seed < 500; seed++) {
+      final random = Random(seed);
+      final ctx = Context();
+      final values = List.filled(random.nextInt(3) + 1, 0);
+      final sources = [for (final v in values) ctx.source(v)];
+      final reads = <List<int>>[];
+      final moduli = <int>[];
+      final computeds = <Computed<int>>[];
+      final size = random.nextInt(6) + 3;
+      for (var i = 0; i < size; i++) {
+        final deps = [
+          for (var k = random.nextInt(3); k >= 0; k--)
+            random.nextInt(values.length + i),
+        ];
+        final modulus = random.nextInt(3) + 2;
+        reads.add(deps);
+        moduli.add(modulus);
+        computeds.add(ctx.computed((c) => deps.fold<int>(
+              0,
+              (sum, d) =>
+                  (sum * 3 +
+                      (d < values.length
+                          ? c.get<int>(sources[d])
+                          : c.get<int>(computeds[d - values.length]))) %
+                  modulus,
+            )));
+      }
+      int? seen;
+      if (seed.isEven) {
+        ctx.effect((c) {
+          seen = c.get(computeds.last);
+          return null;
+        });
+      }
+      for (var step = 0; step < 20; step++) {
+        final at = random.nextInt(values.length);
+        values[at] = random.nextInt(6);
+        ctx.set(sources[at], values[at]);
+        final want = <int>[];
+        for (var i = 0; i < computeds.length; i++) {
+          want.add(reads[i].fold<int>(
+            0,
+            (sum, d) =>
+                (sum * 3 +
+                    (d < values.length ? values[d] : want[d - values.length])) %
+                moduli[i],
+          ));
+        }
+        if (seed.isEven) expect(seen, want.last);
+        for (var i = 0; i < computeds.length; i++) {
+          if (random.nextBool()) expect(ctx.get(computeds[i]), want[i]);
+        }
+      }
+    }
   });
 }
