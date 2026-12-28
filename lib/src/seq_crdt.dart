@@ -161,11 +161,16 @@ Uint8List keyBetween(Uint8List? lo, Uint8List? hi) {
     out.addByte(a);
     i++;
     if (a < b) {
-      // dropped below hi; append midpoint to +inf
-      final tail = keyBetween(
-          lo == null ? null : (i < lo.length ? lo.sublist(i) : Uint8List(0)),
-          null);
-      out.add(tail);
+      // Dropped below hi, so only lo bounds the rest: keep its 255s and end
+      // with the midpoint to +inf. A loop, because a key grows with every
+      // append and can be all 255s.
+      var next = lo != null && i < lo.length ? lo[i] : 0;
+      while (next == 255) {
+        out.addByte(255);
+        i++;
+        next = i < lo!.length ? lo[i] : 0;
+      }
+      out.addByte((next + 256) ~/ 2);
       return out.toBytes();
     }
     // a === b: shared prefix, continue

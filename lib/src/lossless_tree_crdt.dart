@@ -681,21 +681,21 @@ class LosslessTreeCrdt {
   /// Render the whole document by concatenating live-leaf text in tree order.
   String render() {
     final sb = StringBuffer();
-    _renderInto(TreeNodeId.root, sb);
-    return sb.toString();
-  }
-
-  void _renderInto(TreeNodeId id, StringBuffer sb) {
-    final rec = _nodes[id];
-    if (rec == null) return;
-    switch (rec.body) {
-      case _LeafBody():
-        sb.write((rec.body as _LeafBody).text?.text() ?? '');
-      case _ElementBody():
-        for (final child in _liveChildren(id)) {
-          _renderInto(child, sb);
-        }
+    // An explicit stack: elements nest as deep as the document does. Children
+    // are pushed in reverse so the first one is rendered next.
+    final stack = <TreeNodeId>[TreeNodeId.root];
+    while (stack.isNotEmpty) {
+      final id = stack.removeLast();
+      switch (_nodes[id]?.body) {
+        case null:
+          break;
+        case _LeafBody(:final text):
+          sb.write(text?.text() ?? '');
+        case _ElementBody():
+          stack.addAll(_liveChildren(id).reversed);
+      }
     }
+    return sb.toString();
   }
 
   /// Live nodes excluding the root — grows by one on split, restored on merge.

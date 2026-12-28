@@ -208,7 +208,14 @@ class ChartDef {
     }
 
     final depthMap = <String, int>{};
-    _computeDepth(stateDefs, rootId, 0, depthMap);
+    final open = <(String, int)>[(rootId, 0)];
+    while (open.isNotEmpty) {
+      final (id, depth) = open.removeLast();
+      depthMap[id] = depth;
+      for (final child in (kids[id] ?? const <String>[]).reversed) {
+        open.add((child, depth + 1));
+      }
+    }
 
     return ChartDef._(
       states: stateDefs,
@@ -414,15 +421,6 @@ _Transition _parseTransition(Object? raw) {
     );
   }
   throw const FormatException('transition must be a string or object');
-}
-
-void _computeDepth(Map<String, _StateDef> states, String id, int current,
-    Map<String, int> out) {
-  out[id] = current;
-  for (final entry in states.entries) {
-    if (entry.value.parent == id)
-      _computeDepth(states, entry.key, current + 1, out);
-  }
 }
 
 // -- Active configuration (value-equal wrapper for the Cell's no-op guard) ----
@@ -651,22 +649,33 @@ class StateChart {
   }
 
   /// Enter [state] and its default descendants, recording entry actions top-down.
-  void _enterSubtree(String state, Set<String> enter, List<String> actions) {
-    enter.add(state);
-    final sd = def.states[state];
-    if (sd != null) actions.addAll(sd.entry);
-    switch (def.kind(state)) {
-      case _Atomic():
-      case _Final():
-      case _HistoryKind():
-        break;
-      case _Compound():
-        final init = def.states[state]?.initial;
-        if (init != null) _enterSubtree(init, enter, actions);
-      case _Parallel():
-        for (final region in def.children[state] ?? const <String>[]) {
-          _enterSubtree(region, enter, actions);
-        }
+  ///
+  /// Throws [StateError] when `initial` states lead back to themselves: a
+  /// descent longer than the number of states has entered one of them twice.
+  void _enterSubtree(String start, Set<String> enter, List<String> actions) {
+    final stack = <(String, int)>[(start, 1)];
+    while (stack.isNotEmpty) {
+      final (state, depth) = stack.removeLast();
+      if (depth > def.states.length) {
+        throw StateError('initial states form a cycle at "$state"');
+      }
+      enter.add(state);
+      final sd = def.states[state];
+      if (sd != null) actions.addAll(sd.entry);
+      switch (def.kind(state)) {
+        case _Atomic():
+        case _Final():
+        case _HistoryKind():
+          break;
+        case _Compound():
+          final init = def.states[state]?.initial;
+          if (init != null) stack.add((init, depth + 1));
+        case _Parallel():
+          final regions = def.children[state] ?? const <String>[];
+          for (final region in regions.reversed) {
+            stack.add((region, depth + 1));
+          }
+      }
     }
   }
 

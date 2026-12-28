@@ -191,6 +191,82 @@ class _Packer {
 
 // -- decoding -----------------------------------------------------------------
 
+/// A container being read, with [left] elements to come.
+sealed class _Container {
+  _Container(this.left);
+  int left;
+  Object get result;
+
+  /// Take the next element.
+  void add(Object? value);
+
+  /// Read elements until none is left, or until one is itself a container,
+  /// which is returned for the caller to read and [add].
+  _Container? fill(_Unpacker from);
+}
+
+final class _Array extends _Container {
+  _Array(super.left);
+  @override
+  final List<Object?> result = [];
+
+  @override
+  void add(Object? value) {
+    result.add(value);
+    left--;
+  }
+
+  @override
+  _Container? fill(_Unpacker from) {
+    final out = result;
+    for (var n = left; n > 0; n--) {
+      final value = from._value();
+      if (value is _Container) {
+        left = n;
+        return value;
+      }
+      out.add(value);
+    }
+    return null;
+  }
+}
+
+final class _Fields extends _Container {
+  _Fields(super.left);
+
+  // A LinkedHashMap, so the ENCODER's key order survives into the
+  // schema-less view. Order is not a conformance property (§ Frame codecs
+  // — map key order is encoder-defined), but the envelope's single key has
+  // to be readable, and a runner that sorts can only sort what it sees.
+  @override
+  final Map<String, Object?> result = {};
+  String? _key;
+
+  @override
+  void add(Object? value) {
+    final key = _key;
+    if (key != null) {
+      result[key] = value;
+      _key = null;
+      left--;
+    } else if (value is String) {
+      _key = value;
+    } else {
+      _fail('named-field maps require string keys, got ${value.runtimeType}');
+    }
+  }
+
+  @override
+  _Container? fill(_Unpacker from) {
+    while (left > 0) {
+      final value = from._value();
+      if (value is _Container) return value;
+      add(value);
+    }
+    return null;
+  }
+}
+
 class _Unpacker {
   _Unpacker(this._bytes) : _view = ByteData.sublistView(_bytes);
 
@@ -273,31 +349,31 @@ class _Unpacker {
     return text;
   }
 
-  List<Object?> _array(int len) {
-    final out = <Object?>[];
-    for (var i = 0; i < len; i++) {
-      out.add(read());
-    }
-    return out;
-  }
-
-  Map<String, Object?> _map(int len) {
-    // A LinkedHashMap, so the ENCODER's key order survives into the
-    // schema-less view. Order is not a conformance property (§ Frame codecs
-    // — map key order is encoder-defined), but the envelope's single key has
-    // to be readable, and a runner that sorts can only sort what it sees.
-    final out = <String, Object?>{};
-    for (var i = 0; i < len; i++) {
-      final key = read();
-      if (key is! String) {
-        _fail('named-field maps require string keys, got ${key.runtimeType}');
-      }
-      out[key] = read();
-    }
-    return out;
-  }
-
   Object? read() {
+    final value = _value();
+    if (value is! _Container) return value;
+    // The peer decides how deep a frame nests, so the containers being read
+    // are on a stack of their own, outermost first.
+    final open = <_Container>[value];
+    while (true) {
+      final top = open.last;
+      final inner = top.fill(this);
+      if (inner != null) {
+        open.add(inner);
+        continue;
+      }
+      open.removeLast();
+      if (open.isEmpty) return top.result;
+      open.last.add(top.result);
+    }
+  }
+
+  _Container _array(int len) => _Array(len);
+
+  _Container _map(int len) => _Fields(len);
+
+  /// The next value, or a [_Container] whose elements follow it.
+  Object? _value() {
     final tag = _u8();
     if (tag <= 0x7f) return tag;
     if (tag >= 0xe0) return tag - 0x100;

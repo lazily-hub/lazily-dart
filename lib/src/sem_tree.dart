@@ -40,8 +40,18 @@ class _SemNode {
 
   late Source<Object?> valueCell;
   late Source<List<String>> childKeysCell;
-  final Map<String, Computed<Object?>> childSlots = {};
+  final Map<String, _SemNode> children = {};
   Computed<Object?>? slot;
+}
+
+/// A node whose children are being built.
+class _OpenNode {
+  _OpenNode(this.node, this.keys, this.specs);
+  final _SemNode node;
+  final List<String> keys;
+  final Map<String, TreeNodeSpec>? specs;
+  final List<String> childOrder = [];
+  int next = 0;
 }
 
 /// A memoized semantic tree.
@@ -57,6 +67,9 @@ class SemTree<V, D> {
   final Map<String, _SemNode> _nodes = {};
   late final String _rootId;
 
+  /// Whether nodes read their children without computing them first.
+  bool _direct = false;
+
   /// Build a [SemTree] from [rootSpec] using [fold].
   static SemTree<V, D> build<V, D>(
     Context ctx,
@@ -69,41 +82,99 @@ class SemTree<V, D> {
     return tree;
   }
 
-  _SemNode _build(TreeNodeSpec spec) {
+  /// Create the nodes, each before its children and each slot after them. An
+  /// explicit stack, because the tree can nest as deep as its document.
+  void _build(TreeNodeSpec rootSpec) {
+    final open = <_OpenNode>[_openNode(rootSpec)];
+    while (open.isNotEmpty) {
+      final top = open.last;
+      if (top.next < top.keys.length) {
+        final spec = top.specs?[top.keys[top.next++]];
+        if (spec != null) open.add(_openNode(spec));
+        continue;
+      }
+      open.removeLast();
+      final node = top.node;
+      _finishNode(node, top.childOrder);
+      if (open.isNotEmpty) {
+        open.last.childOrder.add(node.id);
+        open.last.node.children[node.id] = node;
+      }
+    }
+  }
+
+  _OpenNode _openNode(TreeNodeSpec spec) {
     final node = _SemNode(spec.id);
     node.valueCell = Source<Object?>(_ctx, spec.value);
     _nodes[spec.id] = node;
-
-    final childOrder = <String>[];
     final kids = spec.children;
-    if (kids != null) {
-      final order = kids.order ?? (kids.values?.keys.toList() ?? <String>[]);
-      for (final childKey in order) {
-        final childSpec = kids.values?[childKey];
-        if (childSpec == null) continue;
-        final childNode = _build(childSpec);
-        childOrder.add(childSpec.id);
-        node.childSlots[childSpec.id] = childNode.slot!;
-      }
-    }
+    final specs = kids?.values;
+    return _OpenNode(node, kids?.order ?? specs?.keys.toList() ?? [], specs);
+  }
 
+  void _finishNode(_SemNode node, List<String> childOrder) {
     node.childKeysCell = Source<List<String>>(_ctx, childOrder);
 
     // Register the computed AFTER childKeysCell is set, so it observes it.
     node.slot = Computed<Object?>(_ctx, (cx) {
       final v = cx.get(node.valueCell) as V;
       final keys = cx.get(node.childKeysCell);
-      final ds = <D>[];
-      for (final kid in keys) {
-        final childSlot = node.childSlots[kid];
-        if (childSlot != null) {
-          ds.add(cx.get(childSlot) as D);
-        }
+      if (_direct || _computeBelow(node, keys)) {
+        return _fold(v, _readChildren(cx, node, keys)) as Object?;
       }
-      return _fold(v, ds) as Object?;
+      // A fold below threw. Read down to it, so that every node on the way
+      // depends on it and the error surfaces from here.
+      _direct = true;
+      try {
+        return _fold(v, _readChildren(cx, node, keys)) as Object?;
+      } finally {
+        _direct = false;
+      }
     });
+  }
 
-    return node;
+  List<D> _readChildren(Compute cx, _SemNode node, List<String> keys) {
+    final ds = <D>[];
+    for (final kid in keys) {
+      final child = node.children[kid];
+      if (child != null) ds.add(cx.get(child.slot!) as D);
+    }
+    return ds;
+  }
+
+  /// Add the children of [node] that a read would compute to [out].
+  void _addUncached(_SemNode node, List<String> keys, List<_SemNode> out) {
+    for (final kid in keys) {
+      final child = node.children[kid];
+      if (child == null) continue;
+      final slot = child.slot!;
+      if (!slot.isEager && !_ctx.contains(slot)) out.add(child);
+    }
+  }
+
+  /// Compute the uncached nodes below [node], children first and left to right,
+  /// so that no read nests deeper than one level. Returns false if one threw.
+  bool _computeBelow(_SemNode node, List<String> keys) {
+    if (keys.isEmpty) return true;
+    final stack = <_SemNode>[];
+    _addUncached(node, keys, stack);
+    if (stack.isEmpty) return true;
+    try {
+      // Parents first and right to left: the reverse of the order to compute
+      // in.
+      final order = <_SemNode>[];
+      while (stack.isNotEmpty) {
+        final below = stack.removeLast();
+        order.add(below);
+        _addUncached(below, below.childKeysCell.value, stack);
+      }
+      for (final below in order.reversed) {
+        below.slot!();
+      }
+    } catch (_) {
+      return false;
+    }
+    return true;
   }
 
   /// Set the value of node [id]. Throws [StateError] if absent.

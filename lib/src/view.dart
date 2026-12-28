@@ -127,7 +127,7 @@ class View {
         ctx.get(signals[sid] ?? (throw StateError('unknown signal `$sid`')));
     for (final docExpr in exprDocs) {
       try {
-        _evalExpr(docExpr.value, readBare, null);
+        _eval(docExpr.value, readBare, null);
       } catch (err) {
         throw StateError('${docExpr.key}: $err');
       }
@@ -135,8 +135,8 @@ class View {
     final exprs = <String, Computed<ViewValue>>{};
     for (final docExpr in exprDocs) {
       final expr = docExpr.value;
-      exprs[docExpr.key] = ctx.computed(
-          (cx) => _evalExpr(expr, (sid) => cx.get(signals[sid]!), null));
+      exprs[docExpr.key] = ctx
+          .computed((cx) => _eval(expr, (sid) => cx.get(signals[sid]!), null));
     }
     final chart = chartDef == null ? null : StateChart(ctx, chartDef);
     final subscription = ctx.effect((cx) {
@@ -159,7 +159,9 @@ class View {
 
   List<Map<String, Object?>> layoutJson() {
     final out = <Map<String, Object?>>[];
-    void walk(String id) {
+    final stack = [_root];
+    while (stack.isNotEmpty) {
+      final id = stack.removeLast();
       final node = _nodes[id]!;
       out.add({
         'id': id,
@@ -167,10 +169,8 @@ class View {
         'children': node.children,
         'flow': node.flow
       });
-      for (final child in node.children) walk(child);
+      stack.addAll(node.children.reversed);
     }
-
-    walk(_root);
     return out;
   }
 
@@ -193,33 +193,36 @@ class View {
   }
 
   void _exec(Object? effect, List<Map<String, Object?>> trace) {
-    final obj = _map(effect, 'effect');
-    final op = _str(obj['op'], 'effect op');
-    final args = _list(obj['args'], 'effect args');
-    switch (op) {
-      case 'set':
-        final sid = _str(args[0], 'set signal');
-        final src =
-            _signals[sid] ?? (throw StateError('unknown signal `$sid`'));
-        final next =
-            _evalArg(args[1], (id) => _ctx.get(_signals[id]!), _payload);
-        src.set(next);
-        trace.add({'op': 'set', 'signal': sid, 'value': next.toJson()});
-      case 'send':
-        final chart = _chart ?? (throw StateError('send requires a chart'));
-        final name = _str(args[0], 'send event');
-        final record = <String, Object?>{'op': 'send', 'event': name};
-        if (args.length == 2) {
-          record['payload'] =
-              _evalArg(args[1], (id) => _ctx.get(_signals[id]!), _payload)
-                  .toJson();
-        }
-        chart.send(name, const {});
-        trace.add(record);
-      case 'batch':
-        for (final nested in args) _exec(nested, trace);
-      default:
-        throw StateError('unknown effect op `$op`');
+    final stack = [effect];
+    while (stack.isNotEmpty) {
+      final obj = _map(stack.removeLast(), 'effect');
+      final op = _str(obj['op'], 'effect op');
+      final args = _list(obj['args'], 'effect args');
+      switch (op) {
+        case 'set':
+          final sid = _str(args[0], 'set signal');
+          final src =
+              _signals[sid] ?? (throw StateError('unknown signal `$sid`'));
+          final next =
+              _eval(args[1], (id) => _ctx.get(_signals[id]!), _payload);
+          src.set(next);
+          trace.add({'op': 'set', 'signal': sid, 'value': next.toJson()});
+        case 'send':
+          final chart = _chart ?? (throw StateError('send requires a chart'));
+          final name = _str(args[0], 'send event');
+          final record = <String, Object?>{'op': 'send', 'event': name};
+          if (args.length == 2) {
+            record['payload'] =
+                _eval(args[1], (id) => _ctx.get(_signals[id]!), _payload)
+                    .toJson();
+          }
+          chart.send(name, const {});
+          trace.add(record);
+        case 'batch':
+          stack.addAll(args.reversed);
+        default:
+          throw StateError('unknown effect op `$op`');
+      }
     }
   }
 }
@@ -363,185 +366,227 @@ Object? _standingFlag(String field, Object? value, Set<String> signals) {
 }
 
 void _validateEffect(Object? effect, Set<String> signals, bool hasChart) {
-  final obj = _map(effect, 'effect');
-  _allow(obj, 'effect', ['op', 'args']);
-  final op = _str(obj['op'], 'effect op');
-  if (!View._effectOps.contains(op))
-    throw StateError('unknown effect op `$op`');
-  final args = _list(obj['args'], 'effect args');
-  switch (op) {
-    case 'set':
-      if (args.length != 2)
-        throw StateError('set takes a signal id and a value');
-      final sid = _str(args[0], 'set signal');
-      if (!signals.contains(sid)) throw StateError('unknown signal `$sid`');
-      _validateArg(args[1], signals, true);
-    case 'send':
-      if (!hasChart) throw StateError('send requires a chart');
-      if (args.length != 1 && args.length != 2) {
-        throw StateError('send takes an event name and an optional payload');
-      }
-      _str(args[0], 'send event');
-      if (args.length == 2) _validateArg(args[1], signals, true);
-    case 'batch':
-      if (args.isEmpty) throw StateError('batch takes one or more effects');
-      for (final nested in args) _validateEffect(nested, signals, hasChart);
+  final stack = [effect];
+  while (stack.isNotEmpty) {
+    final obj = _map(stack.removeLast(), 'effect');
+    _allow(obj, 'effect', ['op', 'args']);
+    final op = _str(obj['op'], 'effect op');
+    if (!View._effectOps.contains(op))
+      throw StateError('unknown effect op `$op`');
+    final args = _list(obj['args'], 'effect args');
+    switch (op) {
+      case 'set':
+        if (args.length != 2)
+          throw StateError('set takes a signal id and a value');
+        final sid = _str(args[0], 'set signal');
+        if (!signals.contains(sid)) throw StateError('unknown signal `$sid`');
+        _validateExpr(args[1], signals, true);
+      case 'send':
+        if (!hasChart) throw StateError('send requires a chart');
+        if (args.length != 1 && args.length != 2) {
+          throw StateError('send takes an event name and an optional payload');
+        }
+        _str(args[0], 'send event');
+        if (args.length == 2) _validateExpr(args[1], signals, true);
+      case 'batch':
+        if (args.isEmpty) throw StateError('batch takes one or more effects');
+        stack.addAll(args.reversed);
+    }
   }
 }
 
-void _validateArg(Object? value, Set<String> signals, bool inEffect) {
-  if (value is Map) {
-    _validateExpr(value, signals, inEffect);
-  } else {
-    _literal(value);
+/// Validate an expression or a literal, in document order.
+void _validateExpr(Object? value, Set<String> signals, bool inEffect) {
+  final stack = [value];
+  while (stack.isNotEmpty) {
+    final expr = stack.removeLast();
+    if (expr is! Map) {
+      _literal(expr);
+      continue;
+    }
+    final obj = _map(expr, 'expression');
+    _allow(obj, 'expression', ['op', 'args']);
+    final op = _str(obj['op'], 'expression op');
+    if (!View._exprOps.contains(op))
+      throw StateError('unknown expression op `$op`');
+    final args = _list(obj['args'], 'expression args');
+    switch (op) {
+      case 'lit':
+        if (args.length != 1) throw StateError('lit takes one literal');
+        _literal(args[0]);
+      case 'ref':
+        if (args.length != 1) throw StateError('ref takes one signal id');
+        final sid = _str(args[0], 'ref');
+        if (!signals.contains(sid)) throw StateError('unknown signal `$sid`');
+      case 'call':
+        _validateCall(args, inEffect);
+        stack.addAll(args.skip(1).toList().reversed);
+      case 'if':
+        if (args.length != 3) throw StateError('if takes three arguments');
+        stack.addAll(args.reversed);
+      case 'eq':
+        if (args.length != 2) throw StateError('eq takes two arguments');
+        stack.addAll(args.reversed);
+      case 'concat':
+        stack.addAll(args.reversed);
+      case 'trim':
+        if (args.length != 1) throw StateError('trim takes one value');
+        stack.add(args[0]);
+    }
   }
 }
 
-void _validateExpr(Object? expr, Set<String> signals, bool inEffect) {
-  final obj = _map(expr, 'expression');
-  _allow(obj, 'expression', ['op', 'args']);
-  final op = _str(obj['op'], 'expression op');
-  if (!View._exprOps.contains(op))
-    throw StateError('unknown expression op `$op`');
-  final args = _list(obj['args'], 'expression args');
-  switch (op) {
-    case 'lit':
-      if (args.length != 1) throw StateError('lit takes one literal');
-      _literal(args[0]);
-    case 'ref':
-      if (args.length != 1) throw StateError('ref takes one signal id');
-      final sid = _str(args[0], 'ref');
-      if (!signals.contains(sid)) throw StateError('unknown signal `$sid`');
-    case 'call':
-      _validateCall(args, signals, inEffect);
-    case 'if':
-      if (args.length != 3) throw StateError('if takes three arguments');
-      for (final arg in args) _validateArg(arg, signals, inEffect);
-    case 'eq':
-      if (args.length != 2) throw StateError('eq takes two arguments');
-      for (final arg in args) _validateArg(arg, signals, inEffect);
-    case 'concat':
-      for (final arg in args) _validateArg(arg, signals, inEffect);
-    case 'trim':
-      if (args.length != 1) throw StateError('trim takes one value');
-      _validateArg(args[0], signals, inEffect);
-  }
-}
-
-void _validateCall(List<Object?> args, Set<String> signals, bool inEffect) {
+/// Validate a call apart from its arguments.
+void _validateCall(List<Object?> args, bool inEffect) {
   if (args.isEmpty) throw StateError('call takes a name');
   final name = _str(args[0], 'call');
   if (!View._calls.contains(name)) throw StateError('unknown call `$name`');
-  final rest = args.skip(1).toList();
+  final count = args.length - 1;
   switch (name) {
     case 'event':
-      if (rest.isNotEmpty) throw StateError('event takes no arguments');
+      if (count != 0) throw StateError('event takes no arguments');
       if (!inEffect) throw StateError('event is illegal outside an effect');
     case 'not':
-      if (rest.length != 1) throw StateError('not takes one boolean');
+      if (count != 1) throw StateError('not takes one boolean');
     case 'add':
-      if (rest.length < 2) throw StateError('add takes two or more integers');
+      if (count < 2) throw StateError('add takes two or more integers');
     case 'len':
-      if (rest.length != 1) throw StateError('len takes one string');
-  }
-  if (name != 'event') {
-    for (final arg in rest) _validateArg(arg, signals, inEffect);
+      if (count != 1) throw StateError('len takes one string');
   }
 }
 
 void _checkTree(String root, Map<String, _Node> nodes) {
-  final stack = <String>{};
+  final open = <String>{};
   final done = <String>{};
-  void walk(String id) {
-    if (stack.contains(id)) throw StateError('children cycle at `$id`');
+  // The path from the root, each node with the index of its next child.
+  final path = <(String, int)>[];
+  void enter(String id) {
+    if (open.contains(id)) throw StateError('children cycle at `$id`');
     if (done.contains(id))
       throw StateError('node `$id` has more than one parent');
-    stack.add(id);
-    for (final child in nodes[id]!.children) {
-      if (!nodes.containsKey(child))
-        throw StateError('children name unknown node `$child`');
-      walk(child);
-    }
-    stack.remove(id);
-    done.add(id);
+    open.add(id);
+    path.add((id, 0));
   }
 
-  walk(root);
+  enter(root);
+  while (path.isNotEmpty) {
+    final (id, next) = path.removeLast();
+    final children = nodes[id]!.children;
+    if (next == children.length) {
+      open.remove(id);
+      done.add(id);
+      continue;
+    }
+    path.add((id, next + 1));
+    final child = children[next];
+    if (!nodes.containsKey(child))
+      throw StateError('children name unknown node `$child`');
+    enter(child);
+  }
   if (done.length != nodes.length)
     throw StateError('a node is not reachable from root');
 }
 
-ViewValue _evalExpr(
-    Object? expr, ViewValue Function(String) read, ViewValue? payload) {
-  final obj = _map(expr, 'expression');
-  final op = _str(obj['op'], 'expression op');
-  final args = _list(obj['args'], 'expression args');
-  switch (op) {
-    case 'lit':
-      return _literal(args[0]);
-    case 'ref':
-      return read(_str(args[0], 'ref'));
-    case 'call':
-      return _evalCall(args, read, payload);
-    case 'if':
-      final cond = _evalArg(args[0], read, payload);
-      if (cond.kind != 'bool')
-        throw StateError('if condition must be a boolean');
-      return _evalArg(cond.b ? args[1] : args[2], read, payload);
-    case 'eq':
-      final left = _evalArg(args[0], read, payload);
-      final right = _evalArg(args[1], read, payload);
-      return ViewValue.boolean(left == right);
-    case 'concat':
-      final buf = StringBuffer();
-      for (final arg in args)
-        buf.write(_stringify(_evalArg(arg, read, payload)));
-      return ViewValue.text(buf.toString());
-    case 'trim':
-      return ViewValue.text(
-          _stringify(_evalArg(args[0], read, payload)).trim());
-    default:
-      throw StateError('unknown expression op `$op`');
+/// Evaluate an expression or a literal. Expressions nest as deep as their
+/// document does, so the ones that wait for an argument are on a stack.
+ViewValue _eval(
+    Object? value, ViewValue Function(String) read, ViewValue? payload) {
+  final waiting = <_Pending>[];
+  var next = value;
+  while (true) {
+    ViewValue result;
+    if (next is Map) {
+      final obj = _map(next, 'expression');
+      final op = _str(obj['op'], 'expression op');
+      final args = _list(obj['args'], 'expression args');
+      final name = op == 'call' ? _str(args[0], 'call') : op;
+      switch (name) {
+        case 'lit' when op != 'call':
+          result = _literal(args[0]);
+        case 'ref' when op != 'call':
+          result = read(_str(args[0], 'ref'));
+        case 'event' when op == 'call':
+          result = payload ??
+              (throw StateError('event is illegal outside an effect'));
+        case 'concat' when op != 'call' && args.isEmpty:
+          result = ViewValue.text('');
+        case 'if' || 'eq' || 'concat' || 'trim' when op != 'call':
+        case 'not' || 'add' || 'len' when op == 'call':
+          final pending = _Pending(name, args, op == 'call' ? 1 : 0);
+          waiting.add(pending);
+          next = args[pending.next++];
+          continue;
+        default:
+          throw StateError(op == 'call'
+              ? 'unknown call `$name`'
+              : 'unknown expression op `$op`');
+      }
+    } else {
+      result = _literal(next);
+    }
+    while (true) {
+      if (waiting.isEmpty) return result;
+      final top = waiting.last;
+      final done = top.accept(result);
+      if (done == null) {
+        next = top.args[top.next++];
+        break;
+      }
+      waiting.removeLast();
+      if (top.op == 'if') {
+        // The branch takes the place of the `if`.
+        next = top.args[done.b ? 1 : 2];
+        break;
+      }
+      result = done;
+    }
   }
 }
 
-ViewValue _evalCall(
-    List<Object?> args, ViewValue Function(String) read, ViewValue? payload) {
-  final name = _str(args[0], 'call');
-  final rest = args.skip(1).toList();
-  switch (name) {
-    case 'event':
-      return payload ??
-          (throw StateError('event is illegal outside an effect'));
-    case 'not':
-      final value = _evalArg(rest[0], read, payload);
-      if (value.kind != 'bool') throw StateError('not expects a boolean');
-      return ViewValue.boolean(!value.b);
-    case 'add':
-      var sum = 0;
-      for (final arg in rest) {
-        final value = _evalArg(arg, read, payload);
+/// An operation that has not seen all its arguments.
+class _Pending {
+  _Pending(this.op, this.args, this.next);
+  final String op;
+  final List<Object?> args;
+  int next;
+  int _sum = 0;
+  ViewValue? _left;
+  final StringBuffer _text = StringBuffer();
+
+  /// Take the value of the latest argument. Returns the result once no more
+  /// arguments are needed; for `if` that is the condition.
+  ViewValue? accept(ViewValue value) {
+    switch (op) {
+      case 'if':
+        if (value.kind != 'bool')
+          throw StateError('if condition must be a boolean');
+        return value;
+      case 'eq':
+        final left = _left;
+        if (left != null) return ViewValue.boolean(left == value);
+        _left = value;
+        return null;
+      case 'concat':
+        _text.write(_stringify(value));
+        return next < args.length ? null : ViewValue.text(_text.toString());
+      case 'trim':
+        return ViewValue.text(_stringify(value).trim());
+      case 'not':
+        if (value.kind != 'bool') throw StateError('not expects a boolean');
+        return ViewValue.boolean(!value.b);
+      case 'add':
         if (value.kind != 'int') throw StateError('add expects integers');
-        final next = sum + value.n;
-        if ((value.n > 0 && next < sum) || (value.n < 0 && next > sum)) {
+        final sum = _sum + value.n;
+        if ((value.n > 0 && sum < _sum) || (value.n < 0 && sum > _sum)) {
           throw StateError('add overflow');
         }
-        sum = next;
-      }
-      return ViewValue.integer(sum);
-    case 'len':
-      final value = _evalArg(rest[0], read, payload);
-      if (value.kind != 'str') throw StateError('len expects a string');
-      return ViewValue.integer(value.s.runes.length);
-    default:
-      throw StateError('unknown call `$name`');
+        _sum = sum;
+        return next < args.length ? null : ViewValue.integer(sum);
+      default: // len
+        if (value.kind != 'str') throw StateError('len expects a string');
+        return ViewValue.integer(value.s.runes.length);
+    }
   }
-}
-
-ViewValue _evalArg(
-    Object? value, ViewValue Function(String) read, ViewValue? payload) {
-  if (value is Map) return _evalExpr(value, read, payload);
-  return _literal(value);
 }
 
 String _stringify(ViewValue value) => switch (value.kind) {

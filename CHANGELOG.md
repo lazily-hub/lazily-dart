@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/2.0.0.
 
 - `TextCrdt` no longer overflows the call stack on long sequentially typed text.
   The visible-order walk is iterative, as in lazily-rs.
+- The other walks that recursed once per level of their input use explicit
+  stacks too, with the same results and order: `keyBetween`,
+  `LosslessTreeCrdt.render`, `SemTree` build and read, `ChartDef` parsing and
+  initial entry, `View` documents, and MessagePack decoding. A chart whose
+  `initial` states form a cycle is refused with a `StateError` instead of
+  overflowing the stack.
 
 ## 0.37.0 - 2026-11-27
 
