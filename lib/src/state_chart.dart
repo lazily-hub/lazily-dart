@@ -216,6 +216,10 @@ class ChartDef {
         open.add((child, depth + 1));
       }
     }
+    if (depthMap.length != stateDefs.length) {
+      final id = stateDefs.keys.firstWhere((id) => !depthMap.containsKey(id));
+      throw StateError('chart has a parent cycle at or above state "$id"');
+    }
 
     return ChartDef._(
       states: stateDefs,

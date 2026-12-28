@@ -83,6 +83,23 @@ void main() {
     });
   });
 
+  test('collecting a long chain that a peer deleted', () {
+    final chain = TextCrdt.fromStr(1, _letters(_deep)).deltaSince({});
+    final crdt = TextCrdt(3)
+      ..applyDelta([
+        // Descending delete ids, so that no two elements share a run.
+        for (final op in chain)
+          TextOp(
+            id: op.id,
+            ch: op.ch,
+            origin: op.origin,
+            deleted: _id(3 * _deep - op.id.counter, 2),
+          ),
+      ]);
+    expect(crdt.gcWith((_) => true), _deep);
+    expect(crdt.deltaSince({}), isEmpty);
+  });
+
   test('a fractional key as long as its neighbour', () {
     final lo = Uint8List(_deep)..fillRange(0, _deep, 255);
     final key = keyBetween(lo, null);
@@ -103,6 +120,18 @@ void main() {
       ..applyUpdate(tree.diff(TreeVersionFrontier()));
     expect(other.render(), 'leaf');
     expect(tree.fork(3).render(), 'leaf');
+  });
+
+  test('a nested lossless tree delivered in reverse', () {
+    final tree = LosslessTreeCrdt(1);
+    var parent = TreeNodeId.root;
+    for (var i = 0; i < _deep; i++) {
+      parent = tree.createNode(parent, null, const NodeSeedElement('e'));
+    }
+    tree.createNode(parent, null, const NodeSeedLeaf(LeafKind.raw, 'leaf'));
+    final ops = tree.diff(TreeVersionFrontier()).ops.reversed.toList();
+    expect(
+        (LosslessTreeCrdt(2)..applyUpdate(TreeUpdate(ops))).render(), 'leaf');
   });
 
   group('a deep semantic tree', () {
@@ -154,6 +183,20 @@ void main() {
     });
     expect(chart.depth('s${_deep - 1}'), _deep - 1);
     expect(StateChart(Context(), chart).activeLeaves(), ['s${_deep - 1}']);
+  });
+
+  test('a parent cycle that entry does not reach is refused', () {
+    expect(
+      () => ChartDef.fromJson({
+        'initial': 'c',
+        'states': {
+          'a': {'parent': 'b', 'initial': 'b'},
+          'b': {'parent': 'a', 'initial': 'a'},
+          'c': <String, Object?>{},
+        },
+      }),
+      throwsStateError,
+    );
   });
 
   group('a deep view document', () {

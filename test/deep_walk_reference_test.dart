@@ -75,6 +75,84 @@ void main() {
     }
   });
 
+  test('text collection', () {
+    for (var seed = 0; seed < 300; seed++) {
+      final random = Random(seed);
+      final crdt = TextCrdt(1);
+      for (var i = 0; i < 30; i++) {
+        if (random.nextInt(3) == 0 && crdt.len() > 0) {
+          crdt.delete(random.nextInt(crdt.len()));
+        } else {
+          crdt.insertStr(random.nextInt(crdt.len() + 1), 'abc');
+        }
+      }
+      final modulus = random.nextInt(3) + 1;
+      bool stable(OpId id) => id.counter % modulus == 0;
+      // Remove unreferenced stable tombstones until none is left.
+      final kept = {for (final op in crdt.deltaSince({})) op.id: op};
+      final before = kept.length;
+      while (true) {
+        final origins = {for (final op in kept.values) op.origin};
+        final gone = [
+          for (final op in kept.values)
+            if (op.deleted != null &&
+                stable(op.deleted!) &&
+                !origins.contains(op.id))
+              op.id,
+        ];
+        if (gone.isEmpty) break;
+        gone.forEach(kept.remove);
+      }
+      final text = crdt.text();
+      expect(crdt.gcWith(stable), before - kept.length);
+      expect({for (final op in crdt.deltaSince({})) op.id}, kept.keys.toSet());
+      expect(crdt.text(), text);
+    }
+  });
+
+  test('lossless tree delivery in any order and in any batches', () {
+    for (var seed = 0; seed < 200; seed++) {
+      final random = Random(seed);
+      final tree = LosslessTreeCrdt(1);
+      final parents = [TreeNodeId.root];
+      final leaves = <TreeNodeId>[];
+      for (var step = 0; step < 30; step++) {
+        final parent = parents[random.nextInt(parents.length)];
+        switch (random.nextInt(6)) {
+          case 0:
+            parents
+                .add(tree.createNode(parent, null, const NodeSeedElement('e')));
+          case 1 when leaves.isNotEmpty:
+            tree.editLeaf(leaves[random.nextInt(leaves.length)], 0, 0, '+');
+          case 2 when leaves.isNotEmpty:
+            final leaf = leaves[random.nextInt(leaves.length)];
+            if (tree.leafText(leaf).length > 1) {
+              leaves.add(tree.splitLeaf(leaf, 1));
+            }
+          case 3 when leaves.isNotEmpty:
+            tree.tombstoneNode(leaves[random.nextInt(leaves.length)]);
+          default:
+            leaves.add(tree.createNode(
+                parent, null, NodeSeedLeaf(LeafKind.token, '<$step>')));
+        }
+      }
+      final ops = tree.diff(TreeVersionFrontier()).ops.toList()
+        ..shuffle(random);
+      var other = LosslessTreeCrdt(2);
+      while (ops.isNotEmpty) {
+        final n = min(ops.length, random.nextInt(8) + 1);
+        final batch = ops.sublist(0, n);
+        ops.removeRange(0, n);
+        // Redelivery while an op still waits must change nothing.
+        other.applyUpdate(TreeUpdate([...batch, batch.first]));
+        if (random.nextInt(6) == 0) other = other.fork(3);
+      }
+      expect(other.render(), tree.render());
+      expect(other.diff(TreeVersionFrontier()).ops,
+          tree.diff(TreeVersionFrontier()).ops);
+    }
+  });
+
   test('lossless tree render', () {
     for (var seed = 0; seed < 100; seed++) {
       final random = Random(seed);

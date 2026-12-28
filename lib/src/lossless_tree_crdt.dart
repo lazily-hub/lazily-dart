@@ -574,7 +574,7 @@ class LosslessTreeCrdt {
         _childrenByParent = {},
         _frontier = TreeVersionFrontier(),
         _log = [],
-        _buffered = [] {
+        _waiting = {} {
     _nodes[TreeNodeId.root] = _NodeRecord(
       parent: null,
       sort: SortKey(Uint8List(0), 0),
@@ -592,7 +592,7 @@ class LosslessTreeCrdt {
     this._childrenByParent,
     this._frontier,
     this._log,
-    this._buffered,
+    this._waiting,
   );
 
   int _peer;
@@ -606,7 +606,10 @@ class LosslessTreeCrdt {
   final Map<TreeNodeId, List<TreeNodeId>> _childrenByParent;
   final TreeVersionFrontier _frontier;
   final List<TreeOp> _log;
-  final List<TreeOp> _buffered;
+
+  /// Undelivered ops by the one dependency each is waiting for: the
+  /// [TreeNodeId] of a node or the [TreeOpId] of an op.
+  final Map<Object, List<TreeOp>> _waiting;
 
   /// Fork this replica's full state under a new owning [peer] (deep copy, new
   /// identity).
@@ -625,7 +628,7 @@ class LosslessTreeCrdt {
       index,
       _frontier._deepCopy(),
       List<TreeOp>.from(_log),
-      List<TreeOp>.from(_buffered),
+      {for (final e in _waiting.entries) e.key: List.of(e.value)},
     );
   }
 
@@ -873,45 +876,49 @@ class LosslessTreeCrdt {
   void applyUpdate(TreeUpdate update) {
     for (final op in update.ops) {
       if (_counter < op.id.counter) _counter = op.id.counter;
-      if (_frontier.contains(op.id)) continue;
-      _buffered.add(op);
+      _deliver(op);
     }
-    _drainBuffered();
   }
 
-  void _drainBuffered() {
-    while (true) {
-      var progressed = false;
-      final pending = List<TreeOp>.from(_buffered);
-      _buffered.clear();
-      for (final op in pending) {
-        if (_frontier.contains(op.id)) continue;
-        if (_dependenciesReady(op)) {
-          _applyOp(op);
-          _record(op);
-          progressed = true;
-        } else {
-          _buffered.add(op);
-        }
+  /// Apply [op] and every op that was waiting for it, or file it under what it
+  /// waits for itself. An op is looked at again only when that arrives, so the
+  /// cost does not depend on the order of delivery.
+  void _deliver(TreeOp op) {
+    final ready = [op];
+    for (var i = 0; i < ready.length; i++) {
+      final next = ready[i];
+      if (_frontier.contains(next.id)) continue;
+      final missing = _missingDependency(next);
+      if (missing != null) {
+        (_waiting[missing] ??= []).add(next);
+        continue;
       }
-      if (!progressed) break;
+      _applyOp(next);
+      _record(next);
+      ready.addAll(_waiting.remove(next.id) ?? const []);
+      final created = switch (next.kind) {
+        TreeOpKindCreateNode(:final id) => id,
+        TreeOpKindSplitLeaf(:final newNode) => newNode,
+        _ => null,
+      };
+      if (created != null && _nodes.containsKey(created)) {
+        ready.addAll(_waiting.remove(created) ?? const []);
+      }
     }
   }
 
-  bool _dependenciesReady(TreeOp op) {
+  Object? _missingDependency(TreeOp op) {
+    Object? node(TreeNodeId id) => _nodes.containsKey(id) ? null : id;
+    Object? seen(TreeOpId id) => _frontier.contains(id) ? null : id;
     final k = op.kind;
     return switch (k) {
-      TreeOpKindCreateNode() => _nodes.containsKey(k.parent),
-      TreeOpKindTombstone() => _nodes.containsKey(k.node),
-      TreeOpKindReorder() => _nodes.containsKey(k.node),
-      TreeOpKindLeafEdit() =>
-        _nodes.containsKey(k.node) && _frontier.contains(k.prev),
-      TreeOpKindSplitLeaf() =>
-        _nodes.containsKey(k.node) && _frontier.contains(k.prev),
-      TreeOpKindMergeLeaves() => _nodes.containsKey(k.left) &&
-          _nodes.containsKey(k.right) &&
-          _frontier.contains(k.prevLeft) &&
-          _frontier.contains(k.prevRight),
+      TreeOpKindCreateNode() => node(k.parent),
+      TreeOpKindTombstone() => node(k.node),
+      TreeOpKindReorder() => node(k.node),
+      TreeOpKindLeafEdit() => node(k.node) ?? seen(k.prev),
+      TreeOpKindSplitLeaf() => node(k.node) ?? seen(k.prev),
+      TreeOpKindMergeLeaves() =>
+        node(k.left) ?? node(k.right) ?? seen(k.prevLeft) ?? seen(k.prevRight),
     };
   }
 

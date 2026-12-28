@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/2.0.0.
 
 - `CrdtSync` accepts a frame that omits `frontier`, which protocol.md allows
   when the sender's frontier has not changed. Such a frame was refused.
+- A chart whose `parent` links form a cycle is refused when it is parsed. If
+  the cycle was not entered at once, a later event looped without end.
+- `LosslessTreeCrdt.applyUpdate` and `TextCrdt.gcWith` no longer take quadratic
+  time for ops delivered in reverse and for a long deleted chain.
 
 ## 0.38.0 - 2026-12-28
 

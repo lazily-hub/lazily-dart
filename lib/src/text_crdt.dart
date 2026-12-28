@@ -560,30 +560,44 @@ class TextCrdt implements CrdtTree<Map<int, int>, List<TextOp>, String> {
   int gcWith(bool Function(OpId deleteOpId) isStable) {
     _splitAtOrigins();
     _orderCache = null;
-    var removed = 0;
-    while (true) {
-      final referenced = <(int, int)>{
-        for (final list in _runs.values)
-          for (final run in list)
-            if (run.origin != null) (run.origin!.counter, run.origin!.peer),
-      };
-      final before = removed;
-      for (final list in _runs.values) {
-        for (final run in list) {
-          if (referenced.contains((run.end - 1, run.peer))) continue;
-          // Only a run's last element can be unreferenced.
-          var kept = run.length;
-          while (kept > 0 &&
-              run.deleted != null &&
-              isStable(run.deletedAt(kept - 1)!)) {
-            kept--;
-          }
-          removed += run.length - kept;
-          if (kept < run.length) run.truncate(kept);
-        }
-        list.removeWhere((run) => run.length == 0);
+    // Only a run's last element can be an origin or be unreferenced. Collecting
+    // a whole run can free the last element of the run it followed.
+    final followers = <(int, int), int>{};
+    final byEnd = <(int, int), _Run>{};
+    for (final list in _runs.values) {
+      for (final run in list) {
+        byEnd[(run.end - 1, run.peer)] = run;
+        final origin = run.origin;
+        if (origin == null) continue;
+        final key = (origin.counter, origin.peer);
+        followers[key] = (followers[key] ?? 0) + 1;
       }
-      if (removed == before) break;
+    }
+    final free = [
+      for (final entry in byEnd.entries)
+        if (!followers.containsKey(entry.key)) entry.value,
+    ];
+    var removed = 0;
+    while (free.isNotEmpty) {
+      final run = free.removeLast();
+      if (run.deleted == null) continue;
+      var kept = run.length;
+      while (kept > 0 && isStable(run.deletedAt(kept - 1)!)) {
+        kept--;
+      }
+      if (kept == run.length) continue;
+      removed += run.length - kept;
+      run.truncate(kept);
+      final origin = run.origin;
+      if (kept > 0 || origin == null) continue;
+      final key = (origin.counter, origin.peer);
+      final left = followers[key]! - 1;
+      followers[key] = left;
+      final before = byEnd[key];
+      if (left == 0 && before != null) free.add(before);
+    }
+    for (final list in _runs.values) {
+      list.removeWhere((run) => run.length == 0);
     }
     return removed;
   }
