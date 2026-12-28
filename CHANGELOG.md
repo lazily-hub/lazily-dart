@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/2.0.0.
   initial entry, `View` documents, and MessagePack decoding. A chart whose
   `initial` states form a cycle is refused with a `StateError` instead of
   overflowing the stack.
+- `encodeMsgpack` kept only the last multi-byte number of a frame and wrote
+  its bytes in place of the earlier ones. Frames with several such numbers
+  decoded without an error to wrong values.
 
 ## 0.37.0 - 2026-11-27
 

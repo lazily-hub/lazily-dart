@@ -57,7 +57,8 @@ Never _fail(String what) => throw FormatException('msgpack codec: $what');
 /// Pack a `json`-shaped value tree (null / bool / int / String / List / Map)
 /// into MessagePack bytes.
 class _Packer {
-  final BytesBuilder _out = BytesBuilder(copy: false);
+  // It copies, because every number below goes through one [_scratch] buffer.
+  final BytesBuilder _out = BytesBuilder();
   final ByteData _scratch = ByteData(9);
 
   Uint8List take() => _out.takeBytes();

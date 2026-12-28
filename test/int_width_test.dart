@@ -107,6 +107,22 @@ void main() {
       );
     });
 
+    test('several wide numbers in one frame each keep their value', () {
+      // Every width, twice, so that a number the encoder writes later cannot
+      // stand in for an earlier one.
+      const nodes = [200, 201, 40000, 40001, 70000, 70001, 1099511627776, 202];
+      final ops = [
+        for (final node in nodes) '{"Invalidate":{"node":$node}}',
+      ].join(',');
+      final frame = '{"Delta":{"base_epoch":300,"epoch":301,"ops":[$ops]}}';
+      final message = IpcMessage.decodeJson(frame);
+      expect(utf8.decode(message.encodeJson()), frame);
+      expect(
+        utf8.decode(decodeMsgpack(encodeMsgpack(message)).encodeJson()),
+        frame,
+      );
+    });
+
     test('a value above 2^53 in a wide uint64 tag decodes on the VM', () {
       // 0x0020000000000001 == 2^53 + 1.
       final message = decodeMsgpack(
