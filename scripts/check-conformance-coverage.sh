@@ -112,10 +112,6 @@ KNOWN_UNCOVERED=(
   # Complete-history, snapshot-state and LatestDurableProjection remain distinct;
   # Dart has no durable-owner projection/history fingerprint implementation.
   "durable-owner/projection_fingerprint.json"
-  # Register CRDTs (LWW / MV / PnCounter + the CellCrdt projection bit) are
-  # implemented here, but this binding has no canonical replay for the new
-  # registers corpus yet; the Registers coverage row is `~` until it does.
-  "collections/registers_convergence.json"
   # Experimental protobuf-v1 generation is piloted in Rust/Kotlin/TypeScript;
   # Dart must negotiate the capability before replaying this typed trace.
   "protobuf/graph_boundary_traces.json"

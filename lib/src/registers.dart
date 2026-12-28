@@ -11,62 +11,63 @@ library;
 import 'core.dart';
 import 'seq_crdt.dart';
 
-/// A multi-value register. Concurrent writes surface as a set of values;
-/// a write that observes a prior value collapses back to a singleton.
+/// A multi-value register: concurrent writes are all kept, and a write replaces
+/// the values it observed.
+///
+/// The stamps of one peer must increase from write to write, as [Hlc] ensures.
 class MvRegister<V> {
   MvRegister();
 
-  final Set<HlcStamp> _stamps = {};
-  final List<V> _values = [];
+  final Map<HlcStamp, V> _live = {};
+
+  /// The greatest stamp per peer that this replica has held, live or replaced.
+  /// It tells a value that was replaced here from one that is new.
+  final Map<int, HlcStamp> _seen = {};
+
+  bool _hasSeen(HlcStamp stamp) {
+    final seen = _seen[stamp.peer];
+    return seen != null && seen.compareTo(stamp) >= 0;
+  }
+
+  void _see(HlcStamp stamp) {
+    if (!_hasSeen(stamp)) _seen[stamp.peer] = stamp;
+  }
 
   /// The current visible values (concurrent writes = multiple; causal write = one).
-  List<V> get values => List.unmodifiable(_values);
+  List<V> get values => List.unmodifiable(_live.values);
 
-  /// Write a new value with [stamp]. If [observedStamps] covers all current
-  /// stamps, the register collapses to a singleton.
+  /// Write a new value with [stamp], replacing the values whose stamps are in
+  /// [observedStamps]. The others were written concurrently and stay.
   void write(V value, HlcStamp stamp, [Set<HlcStamp>? observedStamps]) {
-    if (observedStamps != null && observedStamps.containsAll(_stamps)) {
-      _stamps.clear();
-      _values.clear();
-    } else if (_stamps.isNotEmpty) {
-      // Keep only values whose stamps are NOT observed (concurrent).
-      final concurrent = <int>[];
-      for (var i = 0; i < _stamps.length; i++) {
-        if (observedStamps == null ||
-            !observedStamps.contains(_stamps.elementAt(i))) {
-          concurrent.add(i);
-        }
-      }
-      // If this write observes everything, collapse.
-      if (concurrent.isEmpty) {
-        _stamps.clear();
-        _values.clear();
-      }
+    if (observedStamps != null) {
+      _live.removeWhere((held, _) => observedStamps.contains(held));
     }
-    _stamps.add(stamp);
-    _values.add(value);
+    _live[stamp] = value;
+    _see(stamp);
   }
 
-  /// Merge from another MV register.
-  void merge(MvRegister<V> other) {
-    for (var i = 0; i < other._stamps.length; i++) {
-      final stamp = other._stamps.elementAt(i);
-      if (!_stamps.contains(stamp)) {
-        _stamps.add(stamp);
-        _values.add(other._values[i]);
-      }
+  /// Merge from another MV register. A value that either side has replaced is
+  /// dropped. Returns whether the values held here changed.
+  bool merge(MvRegister<V> other) {
+    final before = _live.length;
+    _live.removeWhere(
+        (stamp, _) => other._hasSeen(stamp) && !other._live.containsKey(stamp));
+    var changed = _live.length != before;
+    for (final MapEntry(key: stamp, :value) in other._live.entries) {
+      if (_hasSeen(stamp)) continue;
+      _live[stamp] = value;
+      changed = true;
     }
+    other._seen.values.forEach(_see);
+    return changed;
   }
 
-  /// The stamps observed by this register.
-  Set<HlcStamp> get observedStamps => Set.unmodifiable(_stamps);
+  /// The stamps of the current values: what a write that replaces them observed.
+  Set<HlcStamp> get observedStamps => Set.unmodifiable(_live.keys.toSet());
 
-  MvRegister<V> copy() {
-    final c = MvRegister<V>();
-    c._stamps.addAll(_stamps);
-    c._values.addAll(_values);
-    return c;
-  }
+  MvRegister<V> copy() => MvRegister<V>()
+    .._live.addAll(_live)
+    .._seen.addAll(_seen);
 }
 
 /// A positive-negative counter (state-based CvRDT).
@@ -100,18 +101,19 @@ class PnCounter {
     return sum;
   }
 
-  /// Merge from another PN counter (component-wise max).
-  void merge(PnCounter other) {
-    for (final entry in other._positive.entries) {
-      _positive[entry.key] = (_positive[entry.key] ?? 0) > entry.value
-          ? _positive[entry.key]!
-          : entry.value;
+  /// Merge from another PN counter (component-wise max). Returns whether the
+  /// value changed.
+  bool merge(PnCounter other) {
+    final before = value;
+    for (final (mine, theirs) in [
+      (_positive, other._positive),
+      (_negative, other._negative),
+    ]) {
+      theirs.forEach((peer, tally) {
+        if (tally > (mine[peer] ?? 0)) mine[peer] = tally;
+      });
     }
-    for (final entry in other._negative.entries) {
-      _negative[entry.key] = (_negative[entry.key] ?? 0) > entry.value
-          ? _negative[entry.key]!
-          : entry.value;
-    }
+    return value != before;
   }
 
   Map<String, dynamic> toWire() => {
@@ -119,12 +121,13 @@ class PnCounter {
         'negative': _negative.map((k, v) => MapEntry(k.toString(), v)),
       };
 
-  PnCounter copy() {
-    final c = PnCounter(_peer);
-    c._positive.addAll(_positive);
-    c._negative.addAll(_negative);
-    return c;
-  }
+  PnCounter copy() => fork(_peer);
+
+  /// A copy that counts under its own [peer]: two replicas that count under one
+  /// peer lose tallies when they merge.
+  PnCounter fork(int peer) => PnCounter(peer)
+    .._positive.addAll(_positive)
+    .._negative.addAll(_negative);
 }
 
 /// A reactive cell whose value is resolved by merging concurrent writes from
